@@ -2181,8 +2181,11 @@ public:
         Config::CurrentConfig values = global_current(m_emuenv);
         for (const vfe::SettingsPage &page : scope.pages)
             for (const vfe::Setting &setting : page.settings) {
-                if (setting.choices.empty())
+                if (setting.choices.empty()) {
+                    if (setting.text && setting.secret && !game)
+                        set_global_value(m_emuenv.cfg, setting.key, std::string());
                     continue;
+                }
                 const std::string &value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].value;
                 if (!set_current_value(values, setting.key, value) && !game)
                     set_global_value(m_emuenv.cfg, setting.key, value);

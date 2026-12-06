@@ -961,6 +961,12 @@ void Frontend::unload() {
     m_gfx.destroy_texture(m_backdrop);
     m_gfx.destroy_texture(m_backdrop_old);
     m_gfx.destroy_texture(m_settings_glyph);
+    m_gfx.destroy_texture(m_discord_icon);
+    m_gfx.destroy_texture(m_support.qr);
+    m_gfx.destroy_texture(m_support.discord_qr);
+    close_icon_picker();
+    if (m_setup.loaded)
+        close_setup();
 }
 
 void Frontend::free_live() {
@@ -2361,13 +2367,24 @@ void Frontend::open_picker() {
     }
     if (setting.text) {
         // Typed on the console's keyboard.
-        std::string text = setting.choices.empty() ? std::string() : setting.choices[0].value;
-        if (m_host.edit_text(setting.label, text, setting.max_length) && !text.empty()
-            && (setting.choices.empty() || text != setting.choices[0].value)) {
-            setting.choices = { { setting.secret ? secret_label(text) : text, text } };
-            setting.value = 0;
-            m_settings.dirty = true;
-            m_chose = true;
+        const std::string previous = setting.choices.empty() ? std::string() : setting.choices[0].value;
+        std::string text = previous;
+        if (m_host.edit_text(setting.label, text, setting.max_length)) {
+            if (setting.secret)
+                text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; }), text.end());
+            if (text.empty()) {
+                if (setting.secret && !previous.empty()) {
+                    setting.choices.clear();
+                    setting.value = 0;
+                    m_settings.dirty = true;
+                    m_chose = true;
+                }
+            } else if (setting.choices.empty() || text != previous) {
+                setting.choices = { { setting.secret ? secret_label(text) : text, text } };
+                setting.value = 0;
+                m_settings.dirty = true;
+                m_chose = true;
+            }
         }
         return;
     }
@@ -2928,9 +2945,6 @@ void Frontend::act(int action) {
         if (ask_for_kernel() || ask_for_files(target))
             break;
         [[fallthrough]];
-    case ACT_KERNEL_PAGE:
-        open_xenosphere_page(false);
-        break;
     case ACT_START_ANYWAY:
         if (m_mode == Mode::live && m_live_app >= 0 && m_apps[m_live_app].title_id == target) {
             m_mode = Mode::launching; // from its LiveArea, as Start does
@@ -2939,6 +2953,9 @@ void Frontend::act(int action) {
         }
         m_result = { Action::launch, target };
         m_done = true;
+        break;
+    case ACT_KERNEL_PAGE:
+        open_xenosphere_page(false);
         break;
     case ACT_SETTINGS:
         if (const int app = app_index(target); app >= 0)
@@ -3026,6 +3043,10 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         m_done = true;
         return;
     }
+    if (m_question.action == ACT_KERNEL_PAGE) {
+        open_xenosphere_page(false);
+        return;
+    }
     if (m_question.action == ACT_START_ANYWAY) {
         m_menu.target = m_question.target;
         act(ACT_START_ANYWAY);
@@ -3047,9 +3068,15 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         act(ACT_INSTALL);
         return;
     }
-    const Job job = m_question.action == ACT_DELETE_GAME ? Job::delete_game
-        : m_question.action == ACT_DELETE_SAVES          ? Job::delete_saves
-                                                         : Job::delete_file;
+    Job job;
+    if (m_question.action == ACT_DELETE_GAME)
+        job = Job::delete_game;
+    else if (m_question.action == ACT_DELETE_SAVES)
+        job = Job::delete_saves;
+    else if (m_question.action == ACT_DELETE_FILE)
+        job = Job::delete_file;
+    else
+        return;
     if (!m_host.start_job(job, m_question.target)) {
         show_dialog("That could not be done. The details are in vista.log.");
         return;
@@ -5297,7 +5324,7 @@ void Frontend::draw_library(float alpha, float offset) {
                 m_fonts.draw(LIBRARY_SORT_LABELS[m_library_sort], sort.x + 34.f, sort.cy() + m_fonts.cap_height(15.f) * 0.5f, 15.f, { 1, 1, 1, 0.78f });
                 draw_chevron(sort.x + sort.w - 18.f, sort.cy(), 9.f, 2, { 1, 1, 1, 0.7f });
             }
-            if (pending && !m_library.pending.empty()) {
+            if (pending && waiting_files() > 0) {
                 const float lw = m_fonts.draw("Install all", r.x + r.w - 24.f, base, 16.f, { 1, 1, 1, 0.8f }, Align::right);
                 m_look.button('Y', r.x + r.w - 24.f - lw - 18.f, base - m_fonts.cap_height(16.f) * 0.5f, 22.f, 0.9f);
             }
