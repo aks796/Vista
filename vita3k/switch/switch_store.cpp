@@ -528,7 +528,7 @@ void StoreWorker::run_scan() {
         publish(store);
         return;
     }
-    int asked = 0;
+    int asked = 0, succeeded = 0;
     bool changed = false;
     for (const vfe::StorePort &port : store.ports) {
         if (m_stop)
@@ -539,11 +539,14 @@ void StoreWorker::run_scan() {
         asked++;
         if (!fetch_latest(port.repo, release))
             continue;
+        succeeded++;
         latest[port.repo] = release;
         changed = true;
     }
-    if (FILE *f = std::fopen(stamp.c_str(), "w"))
-        std::fclose(f);
+    if (asked == 0 || succeeded > 0) {
+        if (FILE *f = std::fopen(stamp.c_str(), "w"))
+            std::fclose(f);
+    }
     if (changed) {
         YAML::Emitter out;
         out << YAML::BeginSeq;

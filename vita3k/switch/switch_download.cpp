@@ -32,6 +32,7 @@
 #include <atomic>
 #include <mutex>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -180,11 +181,16 @@ public:
     // Some bytes (0 at the end, below 0 on an error).
     int read_some(uint8_t *buffer, size_t size) {
         if (m_ssl) {
+            errno = 0;
             const int n = SSL_read(m_ssl, buffer, static_cast<int>(size));
             if (n > 0)
                 return n;
             const int reason = SSL_get_error(m_ssl, n);
-            return reason == SSL_ERROR_ZERO_RETURN || reason == SSL_ERROR_SYSCALL ? 0 : -1;
+            if (reason == SSL_ERROR_ZERO_RETURN)
+                return 0;
+            if (reason == SSL_ERROR_SYSCALL && n == 0 && ERR_peek_error() == 0 && errno == 0)
+                return 0;
+            return -1;
         }
         return static_cast<int>(recv(m_fd, buffer, size, 0));
     }
@@ -215,7 +221,9 @@ bool get_once(const Url &url, const std::vector<std::string> &headers, bool any_
     Connection connection;
     if (!connection.open(url, error))
         return false;
-    std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host
+    const bool default_port = (url.tls && url.port == 443) || (!url.tls && url.port == 80);
+    const std::string host_header = default_port ? url.host : url.host + ":" + std::to_string(url.port);
+    std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + host_header
         + "\r\nUser-Agent: Vita3K-Switch\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
     for (const std::string &header : headers)
         request += header + "\r\n";
@@ -348,11 +356,19 @@ bool get_once(const Url &url, const std::vector<std::string> &headers, bool any_
             error = "The download broke off.";
             return false;
         }
-        const size_t size = std::strtoull(std::string(begin, crlf).c_str(), nullptr, 16);
+        const std::string size_line(begin, crlf);
+        char *parsed_end = nullptr;
+        errno = 0;
+        const unsigned long long parsed_size = std::strtoull(size_line.c_str(), &parsed_end, 16);
+        if (parsed_end == size_line.c_str() || errno == ERANGE || parsed_size > raw.size()) {
+            error = "The download broke off.";
+            return false;
+        }
+        const size_t size = static_cast<size_t>(parsed_size);
         at = static_cast<size_t>(crlf - raw.data()) + 2;
         if (size == 0)
             return true;
-        if (at + size > raw.size() || body.size() + size > max_bytes) {
+        if (size > raw.size() - at || raw.size() - at - size < 2 || (max_bytes && size > max_bytes - body.size())) {
             error = "The download broke off.";
             return false;
         }
@@ -416,7 +432,14 @@ bool https_download_file(const std::string &url, const std::string &path, uint64
         return false;
     }
     EVP_MD_CTX *hash = EVP_MD_CTX_new();
-    EVP_DigestInit_ex(hash, EVP_sha256(), nullptr);
+    if (!hash || EVP_DigestInit_ex(hash, EVP_sha256(), nullptr) != 1) {
+        if (hash)
+            EVP_MD_CTX_free(hash);
+        std::fclose(file);
+        std::remove(part.c_str());
+        error = "Could not start the checksum check.";
+        return false;
+    }
     uint64_t written = 0;
     std::vector<uint8_t> unused;
     int status = 0;
@@ -459,6 +482,7 @@ namespace {
 bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink) {
     std::string current = url;
+    std::vector<std::string> current_headers = headers;
     for (int hop = 0; hop < 6; hop++) {
         Url parsed;
         if (!parse_url(current, parsed)) {
@@ -466,7 +490,7 @@ bool request(const std::string &url, const std::vector<std::string> &headers, bo
             return false;
         }
         Response response;
-        if (!get_once(parsed, headers, any_status, response, body, progress, error, max_bytes, sink))
+        if (!get_once(parsed, current_headers, any_status, response, body, progress, error, max_bytes, sink))
             return false;
         status = response.status;
         if (response.status / 100 != 3)
@@ -476,8 +500,21 @@ bool request(const std::string &url, const std::vector<std::string> &headers, bo
             error = "The server moved the file without saying where.";
             return false;
         }
-        if (next[0] == '/')
-            next = std::string(parsed.tls ? "https://" : "http://") + parsed.host + next;
+        if (next[0] == '/') {
+            const bool default_port = (parsed.tls && parsed.port == 443) || (!parsed.tls && parsed.port == 80);
+            next = std::string(parsed.tls ? "https://" : "http://") + parsed.host
+                + (default_port ? std::string() : ":" + std::to_string(parsed.port)) + next;
+        }
+        Url next_parsed;
+        if (parse_url(next, next_parsed)
+            && (next_parsed.tls != parsed.tls || lower(next_parsed.host) != lower(parsed.host) || next_parsed.port != parsed.port)) {
+            // Never forward credentials across origins on redirect.
+            current_headers.erase(std::remove_if(current_headers.begin(), current_headers.end(), [](const std::string &h) {
+                const std::string low = lower(h);
+                return low.starts_with("authorization:") || low.starts_with("cookie:");
+            }),
+                current_headers.end());
+        }
         current = next;
     }
     error = "Too many redirects.";

@@ -807,8 +807,28 @@ struct ArchiveLook {
 static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
     ArchiveLook look;
     const fs::path cache = fs::path(VITA3K_SWITCH_SD_DIR "cache/library");
-    const fs::path out = cache / (archive_path.stem().string() + ".png");
     std::error_code error;
+    uint64_t key = 14695981039346656037ull;
+    const auto mix = [&](const void *bytes, size_t n) {
+        const auto *p = static_cast<const uint8_t *>(bytes);
+        for (size_t i = 0; i < n; i++) {
+            key ^= p[i];
+            key *= 1099511628211ull;
+        }
+    };
+    const std::string full_path = archive_path.string();
+    mix(full_path.data(), full_path.size());
+    const uintmax_t file_size = fs::file_size(archive_path, error);
+    if (!error)
+        mix(&file_size, sizeof(file_size));
+    error.clear();
+    const auto mtime = fs::last_write_time(archive_path, error);
+    if (!error) {
+        const auto ticks = mtime.time_since_epoch().count();
+        mix(&ticks, sizeof(ticks));
+    }
+    error.clear();
+    const fs::path out = cache / fmt::format("{}-{:016x}.png", archive_path.stem().string(), key);
     mz_zip_archive zip{};
     std::memset(&zip, 0, sizeof(zip));
     FILE *fp = std::fopen(archive_path.string().c_str(), "rb");
@@ -1203,8 +1223,22 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
         const std::string leaf = fs::path(member).filename().string();
         if (leaf.empty() || leaf == "." || leaf == "..")
             continue;
-        const fs::path out = dest / leaf;
-        ui.step("Unpacking " + leaf);
+        fs::path out = dest / leaf;
+        std::error_code exists_ec;
+        if (std::find(written.begin(), written.end(), out) != written.end() || fs::exists(out, exists_ec)) {
+            const fs::path leaf_path(leaf);
+            const std::string stem = leaf_path.stem().string();
+            const std::string ext = leaf_path.extension().string();
+            for (int suffix = 1;; ++suffix) {
+                fs::path candidate = dest / (stem + "_" + std::to_string(suffix) + ext);
+                exists_ec.clear();
+                if (std::find(written.begin(), written.end(), candidate) == written.end() && !fs::exists(candidate, exists_ec)) {
+                    out = std::move(candidate);
+                    break;
+                }
+            }
+        }
+        ui.step("Unpacking " + out.filename().string());
 
         struct Sink {
             FILE *fp;
@@ -1541,6 +1575,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     }
 
     std::map<std::string, std::string> archive_hint; // why an archive had nothing to install
+    std::vector<fs::path> nested_sources;
     if (!archives.empty()) {
         std::vector<fs::path> direct, unpacked;
         for (const auto &archive : archives) {
@@ -1597,6 +1632,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 direct.push_back(archive);
                 continue;
             }
+            nested_sources.push_back(archive);
             unpacked.insert(unpacked.end(), extracted.begin(), extracted.end());
         }
         archives = std::move(direct);
@@ -1750,6 +1786,16 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // vista.log instead of vanishing onto the console.
     std::streambuf *const cout_old = std::cout.rdbuf();
     TeeLogBuf cout_tee(cout_old);
+    struct CoutRestore {
+        std::streambuf *old;
+        ~CoutRestore() { restore(); }
+        void restore() {
+            if (old) {
+                std::cout.rdbuf(old);
+                old = nullptr;
+            }
+        }
+    } cout_guard{ cout_old };
     std::cout.rdbuf(&cout_tee);
     const auto install_extracted_folders = [&](const std::vector<fs::path> &folders) {
         for (const auto &folder : folders) {
@@ -1877,7 +1923,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             pkg_failed = true;
         }
     }
-    std::cout.rdbuf(cout_old);
+    cout_guard.restore();
 
     // Archives (.vpk / .zip / .vci) carry their own contents and need no license.
     // One archive can hold several of them - a game plus its patch and DLC - so
@@ -1998,6 +2044,13 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     install_extracted_folders(extra_folders);
     if (sevenzip_complete && items_failed == 0) {
         for (const auto &source : sevenzip_sources) {
+            const fs::path done = mark_done(source);
+            if (is_staged(done))
+                to_delete.push_back(done);
+        }
+    }
+    if (!pkg_failed && items_failed == 0) {
+        for (const auto &source : nested_sources) {
             const fs::path done = mark_done(source);
             if (is_staged(done))
                 to_delete.push_back(done);
