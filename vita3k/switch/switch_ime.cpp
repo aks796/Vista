@@ -25,6 +25,8 @@ namespace ime {
 namespace {
 
 std::atomic<bool> s_show_requested{ false };
+// Horizon's swkbd applet caps stringLenMax at 500 characters.
+constexpr uint32_t SWITCH_SWKBD_MAX_LENGTH = 500;
 
 struct KeyboardSnapshot {
     bool dialog = false;
@@ -60,8 +62,8 @@ bool take_snapshot(EmuEnvState &emuenv, KeyboardSnapshot &snapshot) {
         snapshot.type = emuenv.ime.param.type;
     }
 
-    snapshot.max_length = std::clamp<uint32_t>(snapshot.max_length ? snapshot.max_length : 1,
-        1, SCE_IME_MAX_TEXT_LENGTH);
+    const uint32_t requested_max = snapshot.max_length ? snapshot.max_length : SCE_IME_MAX_TEXT_LENGTH;
+    snapshot.max_length = std::clamp<uint32_t>(requested_max, 1, std::min<uint32_t>(SCE_IME_MAX_TEXT_LENGTH, SWITCH_SWKBD_MAX_LENGTH));
     if (snapshot.text.size() > snapshot.max_length)
         snapshot.text.resize(snapshot.max_length);
     return true;
@@ -83,9 +85,11 @@ void finish_dialog(EmuEnvState &emuenv, const std::u16string &text) {
     std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
     std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
 
-    replace_ime_text(emuenv.ime, text, emuenv.common_dialog.ime.max_length);
-    const size_t copy_len = std::min(emuenv.ime.str.size(),
-        static_cast<size_t>(emuenv.common_dialog.ime.max_length));
+    const uint32_t max_len = std::clamp<uint32_t>(
+        emuenv.common_dialog.ime.max_length ? emuenv.common_dialog.ime.max_length : SCE_IME_DIALOG_MAX_TEXT_LENGTH,
+        1, SCE_IME_DIALOG_MAX_TEXT_LENGTH);
+    replace_ime_text(emuenv.ime, text, max_len);
+    const size_t copy_len = std::min(emuenv.ime.str.size(), static_cast<size_t>(max_len));
     if (emuenv.common_dialog.ime.result) {
         std::memcpy(emuenv.common_dialog.ime.result, emuenv.ime.str.data(), copy_len * sizeof(uint16_t));
         emuenv.common_dialog.ime.result[copy_len] = 0;
@@ -131,6 +135,15 @@ bool process_pending_request(EmuEnvState &emuenv) {
     Result rc = swkbdCreate(&keyboard, 0);
     if (R_FAILED(rc)) {
         LOG_ERROR("swkbdCreate failed: 0x{:08x}", rc);
+        if (snapshot.dialog) {
+            cancel_dialog(emuenv);
+        } else {
+            std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
+            if (emuenv.ime.state) {
+                emuenv.ime.event_id = SCE_IME_EVENT_PRESS_CLOSE;
+                emuenv.ime.queued_event_id = SCE_IME_EVENT_OPEN;
+            }
+        }
         return true;
     }
 
@@ -164,10 +177,14 @@ bool process_pending_request(EmuEnvState &emuenv) {
             }
         }
     } else if (snapshot.dialog) {
-        if (snapshot.cancelable)
-            cancel_dialog(emuenv);
-        else
+        const bool user_cancelled = rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit);
+        if (!snapshot.cancelable && user_cancelled) {
             s_show_requested.store(true, std::memory_order_release);
+        } else {
+            if (!user_cancelled)
+                LOG_ERROR("swkbdShow failed: 0x{:08x}", rc);
+            cancel_dialog(emuenv);
+        }
     } else {
         std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
         if (emuenv.ime.state) {
