@@ -409,6 +409,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             LOG_INFO("Shader preparation: {} of {} programs translated ahead of the game", prepared.load(), prepare_total);
             if (search_complete && !feed.stop.load() && done.load() == prepare_total)
                 save_prepared_shaders(state, state.prepare_signature);
+            else if (!state.prepare_signature.empty() && !state.prepared_shaders.empty())
+                save_partial_prepared_shaders(state, state.prepare_signature, state.prepared_shaders);
             state.prepare_search = nullptr;
         }
 

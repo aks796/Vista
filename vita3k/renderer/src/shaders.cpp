@@ -261,9 +261,15 @@ static fs::path prepared_list_path(const State &renderer) {
     return renderer.shaders_path / "prepared-vk.dat";
 }
 
-bool load_prepared_shaders(State &renderer, const std::string &signature) {
-    renderer.prepared_shaders.clear();
-    std::ifstream file(prepared_list_path(renderer), std::ios::binary);
+static fs::path prepared_partial_path(const State &renderer) {
+    return renderer.shaders_path / "prepared-vk-partial.dat";
+}
+
+static void flush_remembered_programs();
+
+static bool read_prepared_file(State &renderer, const fs::path &path, const std::string &signature, std::set<Sha256Hash> &out) {
+    out.clear();
+    std::ifstream file(path, std::ios::binary);
     if (!file)
         return false;
     uint32_t header[5]{};
@@ -280,59 +286,116 @@ bool load_prepared_shaders(State &renderer, const std::string &signature) {
     for (uint32_t i = 0; i < count; ++i) {
         Sha256Hash hash{};
         if (!file.read(reinterpret_cast<char *>(hash.data()), hash.size())) {
-            renderer.prepared_shaders.clear();
+            out.clear();
             return false;
         }
-        renderer.prepared_shaders.insert(hash);
+        out.insert(hash);
     }
+    return true;
+}
+
+static bool write_prepared_file(State &renderer, const fs::path &path, const std::string &signature, const std::set<Sha256Hash> &shaders) {
+    if (!create_directories_noexcept(renderer.shaders_path))
+        return false;
+    fs::path tmp = path;
+    tmp += ".tmp";
+    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+    const uint32_t header[5] = { PREPARED_MAGIC, PREPARED_FORMAT, shader::CURRENT_VERSION,
+        renderer.get_features_mask(), static_cast<uint32_t>(signature.size()) };
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    file.write(signature.data(), signature.size());
+    const uint32_t count = static_cast<uint32_t>(shaders.size());
+    file.write(reinterpret_cast<const char *>(&count), sizeof(count));
+    for (const Sha256Hash &hash : shaders)
+        file.write(reinterpret_cast<const char *>(hash.data()), hash.size());
+    file.close();
+    if (file.fail()) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        LOG_WARN("Failed to write {}", path);
+        return false;
+    }
+    std::error_code ec;
+    fs::remove(path, ec);
+    ec.clear();
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        LOG_WARN("Failed to replace {}: {}", path, ec.message());
+        return false;
+    }
+    return true;
+}
+
+bool load_prepared_shaders(State &renderer, const std::string &signature) {
+    if (!read_prepared_file(renderer, prepared_list_path(renderer), signature, renderer.prepared_shaders))
+        return false;
     renderer.prepare_signature = signature;
     return true;
 }
 
+bool load_partial_prepared_shaders(State &renderer, const std::string &signature) {
+    const fs::path partial = prepared_partial_path(renderer);
+    if (!read_prepared_file(renderer, partial, signature, renderer.prepared_shaders)) {
+        std::error_code ec;
+        fs::remove(partial, ec);
+        return false;
+    }
+    renderer.prepare_signature = signature;
+    return !renderer.prepared_shaders.empty();
+}
+
 std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
     std::set<Sha256Hash> dropped;
-    const fs::path list = prepared_list_path(renderer);
-    std::ifstream file(list, std::ios::binary);
-    if (!file)
-        return dropped;
-    uint32_t header[5]{};
-    file.read(reinterpret_cast<char *>(header), sizeof(header));
-    if (file && header[0] == PREPARED_MAGIC && header[1] == PREPARED_FORMAT && header[4] <= 4096) {
-        file.seekg(header[4], std::ios::cur);
-        uint32_t count = 0;
-        file.read(reinterpret_cast<char *>(&count), sizeof(count));
-        for (uint32_t i = 0; file && i < count && i < 65536; ++i) {
-            Sha256Hash hash{};
-            if (file.read(reinterpret_cast<char *>(hash.data()), hash.size()))
-                dropped.insert(hash);
-        }
-    }
-    file.close();
-    // Their translations were made before any draw: the game makes its own again.
     std::error_code error;
-    for (const Sha256Hash &hash : dropped)
-        for (const int full_precision : { 0, 1 })
-            fs::remove(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)), error);
-    fs::remove(list, error);
+    for (const fs::path &list : { prepared_list_path(renderer), prepared_partial_path(renderer) }) {
+        std::ifstream file(list, std::ios::binary);
+        if (!file)
+            continue;
+        uint32_t header[5]{};
+        file.read(reinterpret_cast<char *>(header), sizeof(header));
+        std::set<Sha256Hash> list_dropped;
+        if (file && header[0] == PREPARED_MAGIC && header[1] == PREPARED_FORMAT && header[4] <= 4096) {
+            file.seekg(header[4], std::ios::cur);
+            uint32_t count = 0;
+            file.read(reinterpret_cast<char *>(&count), sizeof(count));
+            for (uint32_t i = 0; file && i < count && i < 65536; ++i) {
+                Sha256Hash hash{};
+                if (file.read(reinterpret_cast<char *>(hash.data()), hash.size()))
+                    list_dropped.insert(hash);
+            }
+        }
+        file.close();
+        // Their translations were made before any draw: the game makes its own again.
+        for (const Sha256Hash &hash : list_dropped) {
+            for (const int full_precision : { 0, 1 })
+                fs::remove(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)), error);
+            dropped.insert(hash);
+        }
+        fs::remove(list, error);
+    }
     switch_commit_storage();
     return dropped;
 }
 
 void save_prepared_shaders(State &renderer, const std::string &signature) {
-    if (!create_directories_noexcept(renderer.shaders_path))
+    flush_remembered_programs();
+    static std::mutex write_mutex;
+    std::lock_guard lock(write_mutex);
+    if (write_prepared_file(renderer, prepared_list_path(renderer), signature, renderer.prepared_shaders)) {
+        std::error_code ec;
+        fs::remove(prepared_partial_path(renderer), ec);
+    }
+    switch_commit_storage();
+}
+
+void save_partial_prepared_shaders(State &renderer, const std::string &signature, const std::set<Sha256Hash> &shaders) {
+    if (signature.empty() || shaders.empty())
         return;
-    std::ofstream file(prepared_list_path(renderer), std::ios::binary | std::ios::trunc);
-    const uint32_t header[5] = { PREPARED_MAGIC, PREPARED_FORMAT, shader::CURRENT_VERSION,
-        renderer.get_features_mask(), static_cast<uint32_t>(signature.size()) };
-    file.write(reinterpret_cast<const char *>(header), sizeof(header));
-    file.write(signature.data(), signature.size());
-    const uint32_t count = static_cast<uint32_t>(renderer.prepared_shaders.size());
-    file.write(reinterpret_cast<const char *>(&count), sizeof(count));
-    for (const Sha256Hash &hash : renderer.prepared_shaders)
-        file.write(reinterpret_cast<const char *>(hash.data()), hash.size());
-    file.close();
-    if (file.fail())
-        LOG_WARN("Failed to write the prepared shader list in {}", renderer.shaders_path);
+    flush_remembered_programs();
+    static std::mutex write_mutex;
+    std::lock_guard lock(write_mutex);
+    write_prepared_file(renderer, prepared_partial_path(renderer), signature, shaders);
     switch_commit_storage();
 }
 
@@ -380,23 +443,50 @@ static void save_shader_data(const fs::path &path, const void *data, size_t size
 // at the next start after one (app/src/shader_prepare.cpp), so a game that makes its
 // programs as it runs (vitaGL ports through Sony's shader compiler, generated
 // shaders) does not stutter through them again after an update.
-static void remember_program(const fs::path &dir, const SceGxmProgram &program) {
+struct RememberedProgramsState {
     static constexpr uintmax_t MAX_SEEN_BYTES = 32u << 20;
-    static std::mutex mutex;
-    static fs::path known_dir;
-    static std::set<Sha256Hash> known;
-    static bool full = false;
+    static constexpr size_t FLUSH_EVERY_BYTES = 64u << 10;
+    std::mutex mutex;
+    fs::path known_dir;
+    std::set<Sha256Hash> known;
+    std::ofstream out;
+    uintmax_t known_bytes = 0;
+    size_t buffered_bytes = 0;
+    bool full = false;
+};
+
+static RememberedProgramsState &remembered_programs_state() {
+    static RememberedProgramsState state;
+    return state;
+}
+
+static void flush_remembered_programs() {
+    auto &s = remembered_programs_state();
+    std::lock_guard lock(s.mutex);
+    if (s.out.is_open() && s.buffered_bytes > 0) {
+        s.out.flush();
+        s.buffered_bytes = 0;
+    }
+}
+
+static void remember_program(const fs::path &dir, const SceGxmProgram &program) {
     const Sha256Hash hash = sha256(&program, program.size);
     const fs::path path = dir / "programs-seen.dat";
-    std::lock_guard lock(mutex);
-    if (known_dir != dir) {
-        known_dir = dir;
-        known.clear();
+    auto &s = remembered_programs_state();
+    std::lock_guard lock(s.mutex);
+    if (s.known_dir != dir) {
+        if (s.out.is_open())
+            s.out.close();
+        s.known_dir = dir;
+        s.known.clear();
+        s.known_bytes = 0;
+        s.buffered_bytes = 0;
         // Read in one go (small: a program is a few KiB) for the hashes it holds.
         std::error_code ec;
         const uintmax_t bytes = fs::file_size(path, ec);
-        full = !ec && bytes > MAX_SEEN_BYTES;
-        if (!ec && !full) {
+        s.known_bytes = ec ? 0 : bytes;
+        s.full = !ec && bytes > RememberedProgramsState::MAX_SEEN_BYTES;
+        if (!ec && !s.full && bytes > 0) {
             std::vector<uint8_t> data(static_cast<size_t>(bytes));
             std::ifstream in(path, std::ios::binary);
             if (in.read(reinterpret_cast<char *>(data.data()), data.size())) {
@@ -405,19 +495,35 @@ static void remember_program(const fs::path &dir, const SceGxmProgram &program) 
                     uint32_t size = 0;
                     std::memcpy(seen.data(), data.data() + at, seen.size());
                     std::memcpy(&size, data.data() + at + 32, sizeof(size));
-                    known.insert(seen);
+                    if (size > data.size() - at - 36)
+                        break;
+                    s.known.insert(seen);
                     at += 36 + size;
                 }
             }
         }
     }
-    if (full || !known.insert(hash).second)
-        return;
-    std::ofstream out(path, std::ios::binary | std::ios::app);
     const uint32_t size = program.size;
-    out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
-    out.write(reinterpret_cast<const char *>(&size), sizeof(size));
-    out.write(reinterpret_cast<const char *>(&program), size);
+    const uintmax_t record_bytes = 36ull + size;
+    if (s.full || s.known_bytes + record_bytes > RememberedProgramsState::MAX_SEEN_BYTES) {
+        s.full = true;
+        return;
+    }
+    if (!s.known.insert(hash).second)
+        return;
+    if (!s.out.is_open())
+        s.out.open(path, std::ios::binary | std::ios::app);
+    if (!s.out)
+        return;
+    s.out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
+    s.out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+    s.out.write(reinterpret_cast<const char *>(&program), size);
+    s.known_bytes += record_bytes;
+    s.buffered_bytes += static_cast<size_t>(record_bytes);
+    if (s.buffered_bytes >= RememberedProgramsState::FLUSH_EVERY_BYTES) {
+        s.out.flush();
+        s.buffered_bytes = 0;
+    }
 }
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache, bool shader_debug_dump, bool lookup_cache = true) {

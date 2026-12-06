@@ -1544,16 +1544,20 @@ bool PipelineCache::prepare_shader(const SceGxmProgram &program) {
 
     const Sha256Hash hash = sha256(&program, program.size);
     const std::string shader_version = fmt::format("vk{}-fp{}", shader::CURRENT_VERSION, state.features.force_full_precision ? 1 : 0);
+    const fs::path spv_path = state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash));
+    std::error_code spv_ec;
+    const bool spv_on_disk = fs::is_regular_file(spv_path, spv_ec) && !spv_ec && fs::file_size(spv_path, spv_ec) > 0 && !spv_ec;
     {
         std::lock_guard lock(shaders_mutex);
-        if (state.prepared_shaders.contains(hash))
+        if (state.prepared_shaders.contains(hash) && spv_on_disk)
             return true;
     }
     const bool listed = [&] {
         std::lock_guard lock(shaders_mutex);
         return std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
     }();
-    if (!listed || !fs::exists(state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash)))) {
+    bool translated = false;
+    if (!listed || !spv_on_disk) {
         static const std::vector<SceGxmVertexAttribute> no_attributes;
         shader::Hints hints{};
         hints.attributes = &no_attributes;
@@ -1564,9 +1568,28 @@ bool PipelineCache::prepare_shader(const SceGxmProgram &program) {
             shader_version, true, false, false);
         if (spirv.empty())
             return false;
+        translated = true;
     }
-    std::lock_guard lock(shaders_mutex);
-    state.prepared_shaders.insert(hash);
+    std::set<Sha256Hash> checkpoint;
+    {
+        std::lock_guard lock(shaders_mutex);
+        state.prepared_shaders.insert(hash);
+        if (translated && !state.prepare_signature.empty()) {
+            // Checkpoint progress periodically so an interrupted preparation
+            // resumes instead of retranslating thousands of shaders from scratch.
+            static constexpr uint32_t CHECKPOINT_SHADERS = 256;
+            static uint32_t since_checkpoint = 0;
+            static auto next_checkpoint = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            const auto now = std::chrono::steady_clock::now();
+            if (++since_checkpoint >= CHECKPOINT_SHADERS || now >= next_checkpoint) {
+                since_checkpoint = 0;
+                next_checkpoint = now + std::chrono::seconds(30);
+                checkpoint = state.prepared_shaders;
+            }
+        }
+    }
+    if (!checkpoint.empty())
+        renderer::save_partial_prepared_shaders(state, state.prepare_signature, checkpoint);
     return true;
 }
 } // namespace renderer::vulkan

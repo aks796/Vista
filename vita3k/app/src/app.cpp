@@ -312,6 +312,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
         const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
+            if (renderer::load_partial_prepared_shaders(renderer, signature))
+                LOG_INFO("Shader preparation: resuming with {} already prepared shaders", renderer.prepared_shaders.size());
             // The game's modules are loaded by now, decrypted: their programs are taken here,
             // before the game runs. The search reads the game's files on its own thread in
             // the boot step, behind the progress bar (renderer::State::prepare_search).

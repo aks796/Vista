@@ -41,7 +41,9 @@ struct State;
 // Shaders.
 bool get_shaders_cache_hashs(State &renderer);
 bool load_prepared_shaders(State &renderer, const std::string &signature);
+bool load_partial_prepared_shaders(State &renderer, const std::string &signature);
 void save_prepared_shaders(State &renderer, const std::string &signature);
+void save_partial_prepared_shaders(State &renderer, const std::string &signature, const std::set<Sha256Hash> &shaders);
 // Removes what preparation made for this game (prepared-vk.dat and the translations it
 // lists), for a game whose preparation is turned off; returns the removed shaders.
 std::set<Sha256Hash> drop_prepared_shaders(State &renderer);
