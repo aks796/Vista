@@ -886,6 +886,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
             }
 
             if (!relocate(reloc_data, seg_header.p_filesz, segment_reloc_info, mem)) {
+                free_all_segments(mem, segment_reloc_info);
                 return -1;
             }
         } else if ((seg_header.p_type == PT_SCE_COMMENT) || (seg_header.p_type == PT_SCE_VERSION)
@@ -1006,10 +1007,12 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
         LOG_INFO("eboot.bin module NID: {}", log_hex(module_info->module_nid));
 
     if (!load_exports(sceKernelModuleInfo, *module_info, module_info_segment_address, kernel, mem)) {
+        free_all_segments(mem, segment_reloc_info);
         return -1;
     }
 
     if (!load_imports(*module_info, module_info_segment_address, segment_reloc_info, kernel, mem)) {
+        free_all_segments(mem, segment_reloc_info);
         return -1;
     }
 
@@ -1048,6 +1051,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
         const size_t tls_reads = native_patch_tls_reads(Ptr<uint8_t>(segment.addr).get(mem), std::min<size_t>(segments[index].p_filesz, segment.size));
         if (!set_guest_code_executable(mem, segment.addr, segment.size)) {
             LOG_CRITICAL("{}: could not make segment {} executable", self_path, index);
+            free_all_segments(mem, segment_reloc_info);
             return -1;
         }
         LOG_INFO("{}: segment {} executable at {} (+{}), {} TLS register reads redirected", self_path, index,

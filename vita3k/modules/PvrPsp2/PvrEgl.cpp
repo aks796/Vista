@@ -41,6 +41,7 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -107,11 +108,12 @@ struct State {
     EGLDisplay display = EGL_NO_DISPLAY;
     bool ready = false;
     std::vector<EGLConfig> configs; // a game's config = its index + 1
-    std::map<uint32_t, Surface> surfaces;
+    std::map<uint32_t, std::shared_ptr<Surface>> surfaces;
     std::map<uint32_t, EGLContext> contexts;
     std::map<uint32_t, int> context_versions;
     uint32_t next_surface = 0x5000, next_context = 0x6000;
     std::unordered_map<std::string, Address> procs;
+    std::unordered_map<int32_t, Address> query_strings;
 };
 
 State &state() {
@@ -378,30 +380,37 @@ static uint32_t make_surface(EmuEnvState &emuenv, uint32_t config, int width, in
         }
         attribs.push_back(P_EGL_NONE);
     }
-    Surface surface;
-    surface.host = eglCreatePbufferSurface(s.display, host, attribs.data());
-    if (surface.host == EGL_NO_SURFACE) {
+    auto surface = std::make_shared<Surface>();
+    surface->host = eglCreatePbufferSurface(s.display, host, attribs.data());
+    if (surface->host == EGL_NO_SURFACE) {
         const EGLint error = eglGetError();
         LOG_ERROR("PowerVR port: no {} surface {}x{} (error {:#x})", window ? "window" : "pbuffer", width, height, error);
         return fail(error);
     }
     EGLint w = width, h = height;
-    eglQuerySurface(s.display, surface.host, EGL_WIDTH, &w);
-    eglQuerySurface(s.display, surface.host, EGL_HEIGHT, &h);
-    surface.width = w;
-    surface.height = h;
-    surface.window = window;
+    eglQuerySurface(s.display, surface->host, EGL_WIDTH, &w);
+    eglQuerySurface(s.display, surface->host, EGL_HEIGHT, &h);
+    surface->width = w;
+    surface->height = h;
+    surface->window = window;
     if (window) {
         const uint32_t bytes = static_cast<uint32_t>(w * h * 4);
-        for (Address &frame : surface.frames) {
+        for (Address &frame : surface->frames) {
             frame = alloc_aligned(emuenv.mem, bytes, "PowerVR port frame", 0x1000);
             if (!frame) {
                 LOG_ERROR("PowerVR port: no memory for its {}x{} frames", w, h);
+                for (Address &allocated : surface->frames) {
+                    if (allocated) {
+                        free(emuenv.mem, allocated);
+                        allocated = 0;
+                    }
+                }
+                eglDestroySurface(s.display, surface->host);
                 return fail(P_EGL_BAD_ALLOC);
             }
             std::memset(Ptr<uint8_t>(frame).get(emuenv.mem), 0, bytes);
         }
-        surface.staging.resize(bytes);
+        surface->staging.resize(bytes);
         LOG_INFO("PowerVR port: window {}x{}, shown through two Vita framebuffers", w, h);
     }
     const uint32_t handle = s.next_surface++;
@@ -416,7 +425,7 @@ static uint32_t pvr_CreateWindowSurface(EmuEnvState &emuenv, uint32_t dpy, uint3
     int width = 960, height = 544;
     if (window) {
         const Psp2NativeWindow *native = Ptr<Psp2NativeWindow>(window).get(emuenv.mem);
-        if (native->window_size < std::size(WINDOW_SIZES)) {
+        if (native && native->window_size < std::size(WINDOW_SIZES)) {
             width = WINDOW_SIZES[native->window_size][0];
             height = WINDOW_SIZES[native->window_size][1];
         }
@@ -438,7 +447,7 @@ static uint32_t pvr_DestroySurface(uint32_t dpy, uint32_t surface) {
         return fail(P_EGL_BAD_DISPLAY);
     if (it == s.surfaces.end())
         return fail(P_EGL_BAD_SURFACE);
-    eglDestroySurface(s.display, it->second.host);
+    eglDestroySurface(s.display, it->second->host);
     // Its frames stay: the display may still be showing one.
     s.surfaces.erase(it);
     return 1;
@@ -453,7 +462,7 @@ static uint32_t pvr_QuerySurface(uint32_t dpy, uint32_t surface, int32_t attribu
     if (it == s.surfaces.end())
         return fail(P_EGL_BAD_SURFACE);
     EGLint result = 0;
-    if (!eglQuerySurface(s.display, it->second.host, attribute, &result))
+    if (!eglQuerySurface(s.display, it->second->host, attribute, &result))
         return fail(eglGetError());
     if (value)
         *value = result;
@@ -468,7 +477,7 @@ static uint32_t pvr_SurfaceAttrib(uint32_t dpy, uint32_t surface, int32_t attrib
         return fail(P_EGL_BAD_DISPLAY);
     if (it == s.surfaces.end())
         return fail(P_EGL_BAD_SURFACE);
-    return eglSurfaceAttrib(s.display, it->second.host, attribute, value) ? 1 : fail(eglGetError());
+    return eglSurfaceAttrib(s.display, it->second->host, attribute, value) ? 1 : fail(eglGetError());
 }
 
 static uint32_t pvr_TexImage(uint32_t dpy, uint32_t surface, int32_t buffer, bool bind) {
@@ -479,7 +488,7 @@ static uint32_t pvr_TexImage(uint32_t dpy, uint32_t surface, int32_t buffer, boo
         return fail(P_EGL_BAD_DISPLAY);
     if (it == s.surfaces.end())
         return fail(P_EGL_BAD_SURFACE);
-    const EGLBoolean ok = bind ? eglBindTexImage(s.display, it->second.host, buffer) : eglReleaseTexImage(s.display, it->second.host, buffer);
+    const EGLBoolean ok = bind ? eglBindTexImage(s.display, it->second->host, buffer) : eglReleaseTexImage(s.display, it->second->host, buffer);
     return ok ? 1 : fail(eglGetError());
 }
 
@@ -550,13 +559,13 @@ static uint32_t pvr_MakeCurrent(uint32_t dpy, uint32_t draw, uint32_t read, uint
             const auto it = s.surfaces.find(draw);
             if (it == s.surfaces.end())
                 return fail(P_EGL_BAD_SURFACE);
-            host_draw = it->second.host;
+            host_draw = it->second->host;
         }
         if (read) {
             const auto it = s.surfaces.find(read);
             if (it == s.surfaces.end())
                 return fail(P_EGL_BAD_SURFACE);
-            host_read = it->second.host;
+            host_read = it->second->host;
         }
         if (context) {
             const auto it = s.contexts.find(context);
@@ -586,7 +595,7 @@ static uint32_t pvr_MakeCurrent(uint32_t dpy, uint32_t draw, uint32_t read, uint
 
 static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t dpy, uint32_t surface_handle) {
     State &s = state();
-    Surface *surface = nullptr;
+    std::shared_ptr<Surface> surface;
     {
         const std::lock_guard<std::mutex> lock(s.mutex);
         const auto it = s.surfaces.find(surface_handle);
@@ -594,7 +603,7 @@ static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
             return fail(P_EGL_BAD_DISPLAY);
         if (it == s.surfaces.end())
             return fail(P_EGL_BAD_SURFACE);
-        surface = &it->second; // a map's element stays put; the game owns its surfaces' lifetimes
+        surface = it->second;
     }
     if (!surface->window)
         return 1;
@@ -677,7 +686,7 @@ static uint32_t pvr_SwapInterval(uint32_t dpy, int32_t interval) {
         return fail(P_EGL_BAD_DISPLAY);
     if (it == s.surfaces.end())
         return fail(P_EGL_BAD_SURFACE);
-    it->second.interval = std::clamp<int32_t>(interval, 0, 4);
+    it->second->interval = std::clamp<int32_t>(interval, 0, 4);
     return 1;
 }
 
@@ -702,20 +711,30 @@ static int32_t pvr_GetError() {
     return state().ready ? eglGetError() : P_EGL_SUCCESS;
 }
 
-static Ptr<const void> host_string(const char *text) {
-    return Ptr<const void>(static_cast<Address>(reinterpret_cast<uintptr_t>(text)));
+static Ptr<const void> guest_string(EmuEnvState &emuenv, int32_t key, const char *text) {
+    State &s = state();
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (const auto it = s.query_strings.find(key); it != s.query_strings.end())
+        return Ptr<const void>(it->second);
+    const size_t size = std::strlen(text) + 1;
+    const Address addr = alloc(emuenv.mem, static_cast<uint32_t>(size), "PowerVR EGL string");
+    if (!addr)
+        return Ptr<const void>();
+    std::memcpy(Ptr<char>(addr).get(emuenv.mem), text, size);
+    s.query_strings.emplace(key, addr);
+    return Ptr<const void>(addr);
 }
 
-static Ptr<const void> pvr_QueryString(uint32_t dpy, int32_t name) {
+static Ptr<const void> pvr_QueryString(EmuEnvState &emuenv, uint32_t dpy, int32_t name) {
     if (dpy != PVR_DISPLAY) {
         fail(P_EGL_BAD_DISPLAY);
         return Ptr<const void>();
     }
     switch (name) {
-    case P_EGL_VENDOR: return host_string("Imagination Technologies");
-    case P_EGL_VERSION: return host_string("1.4 Vista (PowerVR port on Mesa)");
-    case P_EGL_CLIENT_APIS: return host_string("OpenGL_ES");
-    case P_EGL_EXTENSIONS: return host_string("");
+    case P_EGL_VENDOR: return guest_string(emuenv, name, "Imagination Technologies");
+    case P_EGL_VERSION: return guest_string(emuenv, name, "1.4 Vista (PowerVR port on Mesa)");
+    case P_EGL_CLIENT_APIS: return guest_string(emuenv, name, "OpenGL_ES");
+    case P_EGL_EXTENSIONS: return guest_string(emuenv, name, "");
     default:
         fail(P_EGL_BAD_PARAMETER);
         return Ptr<const void>();
@@ -806,7 +825,7 @@ static uint32_t pvr_GetCurrentContext() { return 0; }
 static uint32_t pvr_GetCurrentSurface(int32_t) { return 0; }
 static uint32_t pvr_GetCurrentDisplay() { return 0; }
 static int32_t pvr_GetError() { return 0x3001; }
-static Ptr<const void> pvr_QueryString(uint32_t, int32_t) { return Ptr<const void>(); }
+static Ptr<const void> pvr_QueryString(EmuEnvState &, uint32_t, int32_t) { return Ptr<const void>(); }
 static uint32_t pvr_QueryContext(uint32_t, uint32_t, int32_t, int32_t *) { return 0; }
 static uint32_t pvr_WaitClient() { return 1; }
 static uint32_t pvr_ReleaseThread() { return 1; }
@@ -879,8 +898,8 @@ EXPORT(uint32_t, eglGetCurrentDisplay) { return pvr_GetCurrentDisplay(); }
 EXPORT(uint32_t, IMGeglGetCurrentDisplay) { return pvr_GetCurrentDisplay(); }
 EXPORT(int32_t, eglGetError) { return pvr_GetError(); }
 EXPORT(int32_t, IMGeglGetError) { return pvr_GetError(); }
-EXPORT(Ptr<const void>, eglQueryString, uint32_t dpy, int32_t name) { return pvr_QueryString(dpy, name); }
-EXPORT(Ptr<const void>, IMGeglQueryString, uint32_t dpy, int32_t name) { return pvr_QueryString(dpy, name); }
+EXPORT(Ptr<const void>, eglQueryString, uint32_t dpy, int32_t name) { return pvr_QueryString(emuenv, dpy, name); }
+EXPORT(Ptr<const void>, IMGeglQueryString, uint32_t dpy, int32_t name) { return pvr_QueryString(emuenv, dpy, name); }
 EXPORT(uint32_t, eglQueryContext, uint32_t dpy, uint32_t context, int32_t attribute, int32_t *value) { return pvr_QueryContext(dpy, context, attribute, value); }
 EXPORT(uint32_t, IMGeglQueryContext, uint32_t dpy, uint32_t context, int32_t attribute, int32_t *value) { return pvr_QueryContext(dpy, context, attribute, value); }
 EXPORT(uint32_t, eglWaitClient) { return pvr_WaitClient(); }

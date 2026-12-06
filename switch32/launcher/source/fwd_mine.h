@@ -12,6 +12,7 @@
 #ifndef FWD_MINE_H
 #define FWD_MINE_H
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -19,6 +20,8 @@
 
 /* Path without quotes, spaces or "sdmc:" around it. */
 static inline void fwd_norm_path(const char *in, char *out, size_t cap) {
+  if (!in || !out || !cap)
+    return;
   while (*in == ' ' || *in == '"')
     in++;
   if (!strncasecmp(in, "sdmc:", 5))
@@ -58,10 +61,10 @@ static inline int fwd_cfg_is_mine(const char *self, u64 tid) {
   if (!self || !*self)
     return 0;
   char path[96];
-  snprintf(path, sizeof path, "sdmc:/switch/vista/forwarders/%016lx.cfg", (unsigned long)tid);
+  snprintf(path, sizeof path, "sdmc:/switch/vista/forwarders/%016" PRIx64 ".cfg", tid);
   FILE *f = fopen(path, "rb");
   if (!f) { /* before the folder was renamed */
-    snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016lx.cfg", (unsigned long)tid);
+    snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016" PRIx64 ".cfg", tid);
     f = fopen(path, "rb");
   }
   if (!f)

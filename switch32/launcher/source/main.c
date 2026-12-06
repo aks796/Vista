@@ -6,6 +6,7 @@
  * dcr_exefs.h are android32's. MIT.
  */
 #include <dirent.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +102,7 @@ static int install_core(uint64_t tid, int *changed) {
   }
   free(nsp);
   char dir[96], path[128];
-  snprintf(dir, sizeof dir, "sdmc:/atmosphere/contents/%016lX", tid);
+  snprintf(dir, sizeof dir, "sdmc:/atmosphere/contents/%016" PRIX64, tid);
   snprintf(path, sizeof path, "%s/exefs.nsp", dir);
   if (same_file(path, out, out_len)) {
     free(out);
@@ -303,7 +304,7 @@ int main(int argc, char **argv) {
     wait_exit();
   } else if (!changed) {
     char line[192];
-    snprintf(line, sizeof line, "Vista is installed for this icon (sdmc:/atmosphere/contents/%016lX/exefs.nsp), but Atmosphere started the launcher instead.", tid);
+    snprintf(line, sizeof line, "Vista is installed for this icon (sdmc:/atmosphere/contents/%016" PRIX64 "/exefs.nsp), but Atmosphere started the launcher instead.", tid);
     ui_set("Vista could not start", line);
     ui_add("Restart the console, then start the icon again.");
     wait_exit();
