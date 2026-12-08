@@ -18,6 +18,8 @@
 #include <ngs/modules/atrac9.h>
 #include <util/log.h>
 
+#include <atomic>
+
 extern "C" {
 #include <libswresample/swresample.h>
 }
@@ -312,6 +314,7 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
     bool waiting = false;
     const SceInt32 consumed_before = state->bytes_consumed_since_key_on;
     // call decode more data until we either have an error or reached end of data
+    uint32_t decode_iterations = 0;
     while (static_cast<int32_t>(logical->decoded_pcm.available_frames()) < data.parent->rack->system->granularity) {
         if (state->current_buffer < 0 || state->current_buffer >= SCE_NGS_AT9_MAX_BUFFER_PARAMS) {
             is_finished = true;
@@ -335,6 +338,13 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
         params = data.get_parameters<SceNgsAT9Params>(mem);
         if (!more_data) {
             is_finished = true;
+            break;
+        }
+
+        // Guard against a voice whose buffer never yields a full granularity, which would keep
+        // this loop spinning inside the scheduler forever and hang the audio thread.
+        if (++decode_iterations > 64) {
+            LOG_WARN_ONCE("Atrac9 voice produced no audio after 64 decode attempts; giving up on this block.");
             break;
         }
     }
