@@ -560,9 +560,12 @@ void DKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSu
     // drop the stale cache lines
     armDCacheFlush(const_cast<uint8_t *>(request.source), request.source_size);
     convert_synced_surface(mem, &surface, request.rect, request.source);
-    surface.synced_hash_valid = !request.partial;
-    if (surface.synced_hash_valid)
+    if (!request.partial) {
         surface.synced_hash = hash_synced_surface(mem, surface);
+        surface.synced_hash_valid = true;
+    } else {
+        surface.synced_hash_valid = false;
+    }
 }
 
 bool DKSurfaceCache::read_back_now(const uint8_t *bytes, uint32_t size) {

@@ -509,7 +509,10 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             update_rendered_extent(info);
 
             info.dirty = false;
-            info.synced_hash_valid = false;
+            {
+                const std::lock_guard<std::mutex> lock(post_sync_mutex);
+                info.synced_hash_valid = false;
+            }
             update_guest_content(mem, info);
 
             last_written_surface = &info;
@@ -680,10 +683,19 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
         update_guest_content(*state.mem, info);
 
     // guest writes cannot be trapped: compare with what was written back
-    if (info.synced_hash_valid && !info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
-        info.hash_checked_scene = scene_timestamp;
-        if (hash_synced_surface(*state.mem, info) != info.synced_hash)
-            info.dirty = true;
+    if (!info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
+        bool valid = false;
+        uint64_t expected_hash = 0;
+        {
+            const std::lock_guard<std::mutex> lock(post_sync_mutex);
+            valid = info.synced_hash_valid;
+            expected_hash = info.synced_hash;
+        }
+        if (valid) {
+            info.hash_checked_scene = scene_timestamp;
+            if (hash_synced_surface(*state.mem, info) != expected_hash)
+                info.dirty = true;
+        }
     }
     if (info.dirty)
         // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.

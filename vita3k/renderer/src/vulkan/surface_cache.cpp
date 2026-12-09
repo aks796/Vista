@@ -848,7 +848,10 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
                 protect_surface(mem, info);
             *info.dirty = false;
 #ifdef __SWITCH__
-            info.synced_hash_valid = false;
+            {
+                const std::lock_guard<std::mutex> lock(post_sync_mutex);
+                info.synced_hash_valid = false;
+            }
 #endif
 
             last_written_surface = &info;
@@ -1056,10 +1059,19 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     {
         ColorSurfaceCacheInfo &cached = *ite->second;
         const uint64_t scene = reinterpret_cast<VKContext *>(state.context)->scene_timestamp;
-        if (cached.synced_hash_valid && !*cached.dirty && cached.hash_checked_scene != scene && state.mem) {
-            cached.hash_checked_scene = scene;
-            if (hash_synced_surface(*state.mem, cached) != cached.synced_hash)
-                *cached.dirty = true;
+        if (!*cached.dirty && cached.hash_checked_scene != scene && state.mem) {
+            bool valid = false;
+            uint64_t expected_hash = 0;
+            {
+                const std::lock_guard<std::mutex> lock(post_sync_mutex);
+                valid = cached.synced_hash_valid;
+                expected_hash = cached.synced_hash;
+            }
+            if (valid) {
+                cached.hash_checked_scene = scene;
+                if (hash_synced_surface(*state.mem, cached) != expected_hash)
+                    *cached.dirty = true;
+            }
         }
     }
 #endif
@@ -3110,9 +3122,12 @@ void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSu
     // Part of the target written back leaves the rest of guest memory behind
     // the GPU copy: there is nothing to compare CPU writes against, as with
     // sync off.
-    surface.synced_hash_valid = !request.partial;
-    if (surface.synced_hash_valid)
+    if (!request.partial) {
         surface.synced_hash = hash_synced_surface(mem, surface);
+        surface.synced_hash_valid = true;
+    } else {
+        surface.synced_hash_valid = false;
+    }
 #endif
 }
 
