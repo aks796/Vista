@@ -621,7 +621,7 @@ void VKSurfaceCache::note_scene_draw_rect(int32_t x0, int32_t y0, int32_t x1, in
 }
 
 uint32_t VKSurfaceCache::get_surface_mip_levels(vk::Format format, uint32_t width, uint32_t height) {
-    if (state.res_multiplier <= 1.0f)
+    if (state.res_multiplier <= 1.0f || !state.texture_cache.format_supports_linear_filter(format))
         return 1;
 
     auto it = mipmappable_formats.find(format);
@@ -1463,9 +1463,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                     .dstSubresource = vkutil::color_subresource_layer,
                     .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ dst_w, dst_h, 1 } }
                 };
-                // Packed data requires nearest filtering.
+                // Packed data and 32-bit float color formats require nearest filtering.
+                const bool force_nearest_blit = is_reinterpretation
+                    || !state.texture_cache.format_supports_linear_filter(info.texture.format)
+                    || !state.texture_cache.format_supports_linear_filter(casted->texture.format);
                 cmd_buffer.blitImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal,
-                    blit, is_reinterpretation ? vk::Filter::eNearest : vk::Filter::eLinear);
+                    blit, force_nearest_blit ? vk::Filter::eNearest : vk::Filter::eLinear);
             }
         } else if (use_compute_deinterleave) {
             LOG_INFO_ONCE("Game is doing typeless copies, regrouped by the reinterpret compute pass");

@@ -142,8 +142,8 @@ void sync_texture(DKContext &context, MemState &mem, std::size_t index, SceGxmTe
     if (already_bound) {
         handle = bound.handle;
     } else if (surface.has_value()) {
-        // integers and raw bits cannot be filtered, and surfaces have a single level
-        const bool force_nearest = surface->is_raw_bits || is_integer_format(surface->format);
+        // integers, 32-bit float color formats and raw bits cannot be filtered, and surfaces have a single level
+        const bool force_nearest = surface->is_raw_bits || is_integer_format(surface->format) || is_non_filterable_float_format(surface->format);
         texture_cache.cache_and_bind_sampler(texture, force_nearest, false);
         handle = dkMakeTextureHandle(surface->slot, texture_cache.get_retrieved_sampler());
     } else {
@@ -324,7 +324,8 @@ void DKTextureCache::upload_done() {
 }
 
 bool DKTextureCache::texture_supports_linear_filter() {
-    return !is_integer_format(current_texture->image.format);
+    const DkImageFormat fmt = current_texture->image.format;
+    return !is_integer_format(fmt) && !is_non_filterable_float_format(fmt);
 }
 
 void DKTextureCache::configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {

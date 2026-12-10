@@ -677,6 +677,16 @@ bool VKTextureCache::format_supports_sampled_image(vk::Format format) {
 }
 
 bool VKTextureCache::format_supports_linear_filter(vk::Format format) {
+    // SGX543 does not support hardware linear filtering on 32-bit float color formats.
+    switch (format) {
+    case vk::Format::eR32Sfloat:
+    case vk::Format::eR32G32Sfloat:
+    case vk::Format::eR32G32B32A32Sfloat:
+        return false;
+    default:
+        break;
+    }
+
     const uint32_t key = static_cast<uint32_t>(format);
     const auto it = linear_filter_support_cache.find(key);
     if (it != linear_filter_support_cache.end())

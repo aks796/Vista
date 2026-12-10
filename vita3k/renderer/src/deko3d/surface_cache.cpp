@@ -964,10 +964,13 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
                 dkCmdBufBlitImage(cmd, &carrier_view, &carrier_rect, &dst_view, &dst_rect, DkBlitFlag_FilterNearest, 0);
             }
         } else if (can_blit_both) {
-            // Packed data requires nearest filtering.
+            // Packed data and 32-bit float color formats require nearest filtering.
+            const bool force_nearest_blit = is_reinterpretation
+                || is_non_filterable_float_format(info.texture.format)
+                || is_non_filterable_float_format(casted->texture.format);
             state.pre_blit_barrier();
             dkCmdBufBlitImage(cmd, &src_view, &src_rect, &dst_view, &dst_rect,
-                is_reinterpretation ? DkBlitFlag_FilterNearest : DkBlitFlag_FilterLinear, 0);
+                force_nearest_blit ? DkBlitFlag_FilterNearest : DkBlitFlag_FilterLinear, 0);
         } else if (same_texel_size) {
             // nothing scales these formats, copy the part that fits
             const uint32_t copy_w = std::min(src_w, casted->texture.width);
