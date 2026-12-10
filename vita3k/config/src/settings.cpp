@@ -208,9 +208,12 @@ static fs::path get_custom_config_path(const fs::path &config_path, const std::s
     return config_path / "config" / fmt::format("config_{}.xml", app_path);
 }
 
-// Killzone: Mercenary (every region).
+// Killzone: Mercenary and Ridge Racer (every region).
 static bool needs_high_accuracy(const std::string &app_path) {
-    static constexpr const char *HIGH_ACCURACY[] = { "PCSA00107", "PCSF00243", "PCSF00403", "PCSC00045", "PCSD00071" };
+    static constexpr const char *HIGH_ACCURACY[] = {
+        "PCSA00107", "PCSF00243", "PCSF00403", "PCSC00045", "PCSD00071",
+        "PCSE00001", "PCSB00048", "PCSG00001",
+    };
     const std::string title_id = app_path.substr(0, 9);
     for (const char *id : HIGH_ACCURACY)
         if (title_id == id)
