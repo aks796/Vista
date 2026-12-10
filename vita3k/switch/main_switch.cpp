@@ -2917,6 +2917,7 @@ public:
         Config::CurrentConfig values = global_current(m_emuenv);
         // What the quick menu's frame generation button left for the game isn't on these pages: it stays
         if (game) {
+            m_writer.wait(); // a save still going to the card
             Config::CurrentConfig own{};
             if (config::load_custom_config(own, m_emuenv.config_path, app_path_of(scope.title_id)))
                 values.switch_lsfg_on_start = own.switch_lsfg_on_start;
