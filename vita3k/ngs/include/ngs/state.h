@@ -19,6 +19,7 @@
 
 #include <mem/ptr.h>
 
+#include <mutex>
 #include <vector>
 
 struct MemState;
@@ -31,6 +32,7 @@ struct OutputPortRef;
 
 struct State {
     Ptr<VoiceDefinition> definitions;
+    std::mutex systems_mutex;
     std::vector<System *> systems;
     HardwareMixer *hw_mixer = nullptr;
 };

@@ -254,6 +254,7 @@ void note_audio_out_output(State &ngs, const OutputPortRef &port, const void *bu
     if (!ngs.hw_mixer || !ngs.hw_mixer->available() || !buf || bytes == 0)
         return;
 
+    const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
     for (System *system : ngs.systems) {
         if (!system || port.channels != 2 || port.freq != system->sample_rate
             || port.len != system->granularity || bytes != static_cast<uint32_t>(system->granularity) * 4)
@@ -337,6 +338,7 @@ void note_audio_out_output(State &ngs, const OutputPortRef &port, const void *bu
 void note_audio_out_volume(State &ngs, const void *port_token, const float mix_volume) {
     if (!ngs.hw_mixer || !port_token)
         return;
+    const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
     for (System *system : ngs.systems) {
         if (!system)
             continue;
@@ -357,6 +359,7 @@ void note_audio_out_volume(State &ngs, const void *port_token, const float mix_v
 void note_audio_out_release(State &ngs, const void *port_token) {
     if (!ngs.hw_mixer || !port_token)
         return;
+    const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
     for (System *system : ngs.systems) {
         if (!system)
             continue;
@@ -786,8 +789,15 @@ bool init(State &ngs, MemState &mem) {
 }
 
 void deinit(State &ngs, MemState &mem) {
-    while (!ngs.systems.empty()) {
-        release_system(ngs, mem, ngs.systems.back());
+    for (;;) {
+        System *system = nullptr;
+        {
+            const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
+            if (ngs.systems.empty())
+                break;
+            system = ngs.systems.back();
+        }
+        release_system(ngs, mem, system);
     }
 
     Atrac9Module::free_swr_contexts();
@@ -813,12 +823,19 @@ Ptr<System> init_system(State &ngs, MemState &mem, const SceNgsSystemInitParams 
     LOG_INFO("NGS system: {} Hz in blocks of {} samples, up to {} racks and {} voices",
         parameters->sample_rate, parameters->granularity, parameters->max_racks, parameters->max_voices);
 
-    ngs.systems.push_back(sys);
+    {
+        const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
+        ngs.systems.push_back(sys);
+    }
     return memspace.cast<System>();
 }
 
 void release_system(State &ngs, MemState &mem, System *system) {
     // this function assumes no ngs mutex is being held
+    {
+        const std::lock_guard<std::mutex> systems_lock(ngs.systems_mutex);
+        vector_utils::erase_first(ngs.systems, system);
+    }
     for (Rack *rack : system->racks()) {
         if (!rack)
             continue;
@@ -840,7 +857,6 @@ void release_system(State &ngs, MemState &mem, System *system) {
 
     system->racks().clear();
 
-    vector_utils::erase_first(ngs.systems, system);
     system->release_host_state();
     const Address memspace = system->memspace.address();
     system->~System();

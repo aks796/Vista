@@ -236,7 +236,7 @@ EXPORT(int, sceAudioOutOutput, int port, const void *buf) {
     if (!thread)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
     const ThreadState::HostWait waiting(*thread);
-    if (emuenv.ngs.hw_mixer && !emuenv.ngs.systems.empty()) {
+    if (emuenv.ngs.hw_mixer) {
         ngs::note_audio_out_output(emuenv.ngs,
             { prt.get(), prt->mode == SCE_AUDIO_OUT_MODE_MONO ? 1 : 2, prt->freq, prt->len,
                 prt->mix_volume.load(std::memory_order_relaxed), emuenv.audio.get_port_queued_us(*prt) },

@@ -31,6 +31,7 @@ TRACY_MODULE_NAME(SceNgs);
 
 // Rack teardown frees the voice's mutex with no notice; confirm it's still racked before locking a stale voice.
 static bool voice_is_racked(EmuEnvState &emuenv, const ngs::Voice *voice) {
+    const std::lock_guard<std::mutex> systems_lock(emuenv.ngs.systems_mutex);
     for (ngs::System *system : emuenv.ngs.systems) {
         if (!system)
             continue;
@@ -87,10 +88,12 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
     if (!ngs::find_patch_owner(patch.address(), system, rack, voice) || !system || !rack || !voice)
         return nullptr;
 
+    std::unique_lock<std::mutex> systems_lock(ngs.systems_mutex);
     if (!std::ranges::contains(ngs.systems, system))
         return nullptr;
 
     std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler().mutex);
+    systems_lock.unlock();
     if (!std::ranges::contains(system->racks(), rack))
         return nullptr;
 
