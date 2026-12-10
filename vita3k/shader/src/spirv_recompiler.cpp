@@ -2889,6 +2889,7 @@ Deko3DBufferLayout get_deko3d_buffer_layout(const SceGxmProgram &program) {
 
     Deko3DBufferLayout layout;
     uint32_t total_size = 0;
+    bool has_memory_buffer = false;
     const auto program_input = get_program_input(program);
     for (const auto &buffer : program_input.uniform_buffers) {
         if (buffer.index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER || buffer.size == 0)
@@ -2897,15 +2898,23 @@ Deko3DBufferLayout get_deko3d_buffer_layout(const SceGxmProgram &program) {
         const uint32_t host_index = get_host_buffer_index(buffer.index);
         layout.storage_count = std::max(layout.storage_count, host_index + 1);
         total_size += (buffer.size + 3) / 4 * 16;
-        if (buffer.reg_block_size > 0 && buffer.reg_start_offset < REG_SA_COUNT)
-            layout.block_sizes[host_index] = std::min<uint32_t>(buffer.reg_block_size, REG_SA_COUNT - buffer.reg_start_offset) * 4;
+        uint32_t in_registers = 0;
+        if (buffer.reg_block_size > 0 && buffer.reg_start_offset < REG_SA_COUNT) {
+            in_registers = std::min<uint32_t>(buffer.reg_block_size, REG_SA_COUNT - buffer.reg_start_offset);
+            layout.block_sizes[host_index] = in_registers * 4;
+        }
+        // Uniform buffers read from memory can be dynamically indexed past their declared size,
+        // so back them with storage buffers rather than a fixed-size UBO slice.
+        if (buffer.size > in_registers)
+            has_memory_buffer = true;
     }
     for (size_t i = 0; i < layout.block_sizes.size(); i++) {
         layout.block_offsets[i] = layout.block_size;
         layout.block_size += (layout.block_sizes[i] + 15) / 16 * 16;
     }
 
-    layout.storage = layout.storage_count > 0 && (total_size > max_block_size || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE));
+    layout.storage = layout.storage_count > 0
+        && (total_size > max_block_size || has_memory_buffer || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE));
     return layout;
 }
 

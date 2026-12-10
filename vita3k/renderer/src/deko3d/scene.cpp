@@ -75,10 +75,26 @@ static void record_draw_rect(DKContext &context) {
 // read and written in place when its memory is imported
 static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderProgram &program, const bool vertex_shader, const int block_num, uint32_t size, Ptr<uint8_t> data) {
     DKState &state = context.state;
-    size = std::min<uint32_t>(size, program.uniform_buffer_sizes.at(block_num) * 4);
+    const uint32_t declared = program.uniform_buffer_sizes.at(block_num) * 4;
+    const uint32_t read_size = program.uniform_read_sizes.at(block_num);
+    size = std::max<uint32_t>(std::min<uint32_t>(size, declared), read_size);
     DkBufExtents extents = state.get_mapping_from(data.address(), size);
-    if (extents.size)
+    if (extents.size) {
         size = std::min(size, extents.size);
+    } else if (!is_valid_addr_range_size(mem, data.address(), size)) {
+        // An indexed memory buffer may sit near the end of an unmapped allocation:
+        // clamp to the contiguous valid guest pages starting at data.address().
+        const uint64_t addr = data.address();
+        uint32_t valid = 0;
+        if (is_valid_addr(mem, static_cast<Address>(addr))) {
+            const uint64_t first_page_end = (addr & ~uint64_t{ 0xFFF }) + KiB(4);
+            valid = static_cast<uint32_t>(std::min<uint64_t>(size, first_page_end - addr));
+            while (valid < size && addr + valid < 0x100000000ULL && is_valid_addr(mem, static_cast<Address>(addr + valid))) {
+                valid = static_cast<uint32_t>(std::min<uint64_t>(size, static_cast<uint64_t>(valid) + KiB(4)));
+            }
+        }
+        size = valid;
+    }
     if (size == 0 || !is_valid_addr_range_size(mem, data.address(), size))
         return;
 

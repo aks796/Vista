@@ -232,6 +232,9 @@ int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &s
 
 UniformBufferSizes get_uniform_read_sizes(const SceGxmProgram &program) {
     constexpr uint32_t register_count = 128;
+    // Dynamically indexed memory buffers (such as 256-bone skinning palettes with 4x3 or 4x4 matrices)
+    // can legitimately read past both their declared GXP size and the 8 KiB UBO guess.
+    constexpr uint32_t indexed_buffer_floats = 4096;
 
     UniformBufferSizes sizes{};
     for (const auto &buffer : shader::get_program_input(program).uniform_buffers) {
@@ -240,7 +243,7 @@ UniformBufferSizes get_uniform_read_sizes(const SceGxmProgram &program) {
 
         // registers are loaded whole, even past the declared size, and indexed buffers can be read past it too
         const uint32_t in_registers = buffer.reg_start_offset < register_count ? std::min<uint32_t>(buffer.reg_block_size, register_count - buffer.reg_start_offset) : 0;
-        const uint32_t size = buffer.size <= in_registers ? in_registers : static_cast<uint32_t>(SCE_GXM_MAX_UB_IN_FLOAT_UNIT);
+        const uint32_t size = buffer.size <= in_registers ? in_registers : std::max(buffer.size, indexed_buffer_floats);
         const size_t index = buffer.index < SCE_GXM_MAX_UNIFORM_BUFFERS ? buffer.index + SCE_GXM_UNIFORM_BUFFER_OFFSET : SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX;
         sizes[index] = (size * 4 + 15) / 16 * 16;
     }

@@ -140,7 +140,8 @@ static bool is_translated_for_target(const shader::Hints &hints) {
 static Sha256Hash fragment_shader_key(const Sha256Hash &hash, const SceGxmProgram *program, const shader::Hints &hints) {
     // how they are translated has changed since the first caches
     const bool indexes_uniforms = program && shader::may_index_written_uniforms(*program);
-    if (!is_translated_for_target(hints) && !indexes_uniforms)
+    const bool storage_buffers = program && shader::get_deko3d_buffer_layout(*program).storage;
+    if (!is_translated_for_target(hints) && !indexes_uniforms && !storage_buffers)
         return hash;
     std::vector<uint8_t> keyed(hash.begin(), hash.end());
     if (is_translated_for_target(hints)) {
@@ -150,6 +151,8 @@ static Sha256Hash fragment_shader_key(const Sha256Hash &hash, const SceGxmProgra
     }
     if (indexes_uniforms)
         keyed.push_back('I');
+    if (storage_buffers)
+        keyed.push_back('S');
     return sha256(keyed.data(), keyed.size());
 }
 
@@ -159,13 +162,16 @@ static Sha256Hash vertex_shader_key(const SceGxmVertexProgram &vertex_program, c
     // how they are translated has changed since the first caches
     const bool draws_points = program && (gxp::get_vertex_outputs(*program) & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE);
     const bool indexes_uniforms = program && shader::may_index_written_uniforms(*program);
-    if (!draws_points && !stripped && !indexes_uniforms)
+    const bool storage_buffers = data.deko3d_buffers.storage;
+    if (!draws_points && !stripped && !indexes_uniforms && !storage_buffers)
         return data.hash;
     std::vector<uint8_t> keyed(data.hash.begin(), data.hash.end());
     if (draws_points)
         keyed.push_back('P');
     if (indexes_uniforms)
         keyed.push_back('I');
+    if (storage_buffers)
+        keyed.push_back('S');
     keyed.push_back('A');
     for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
         keyed.push_back(static_cast<uint8_t>(attribute.regIndex & 0xff));
@@ -182,7 +188,9 @@ static std::string get_shader_name(bool is_vertex, const ShaderKey &key) {
 
 // with the hash of the program alone
 static std::string get_prepared_name(const SceGxmProgram &program) {
-    return fmt::format("{}{}-p{}", program.is_vertex() ? 'v' : 'f', hex_string(sha256(&program, program.size)), shader::may_index_written_uniforms(program) ? "i" : "");
+    return fmt::format("{}{}-p{}{}", program.is_vertex() ? 'v' : 'f', hex_string(sha256(&program, program.size)),
+        shader::may_index_written_uniforms(program) ? "i" : "",
+        shader::get_deko3d_buffer_layout(program).storage ? "s" : "");
 }
 
 static std::vector<uint32_t> copy_program(const SceGxmProgram &program) {
