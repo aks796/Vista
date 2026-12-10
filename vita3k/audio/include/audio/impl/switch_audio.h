@@ -147,7 +147,10 @@ private:
     int ngs_mempool_id = -1;
     std::unique_ptr<NgsVoiceSlot[]> ngs_slots;
     uint64_t next_drain_seq = 0;
+    std::atomic<int> allocated_slots{ 0 };
     std::atomic<uint32_t> draining_count{ 0 };
+    std::atomic<int> draining_channels{ 0 };
+    std::atomic<bool> ngs_pool_failed{ false };
 };
 
 struct SwitchAudioOutPort : public AudioOutPort {
