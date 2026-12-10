@@ -787,7 +787,6 @@ AudioOutPortPtr SwitchAudioAdapter::open_port(int nb_channels, int freq, int nb_
     }
 
     auto port = std::make_shared<SwitchAudioOutPort>(*this);
-    port->voice_id = voice;
     port->channels = nb_channels;
     port->freq = freq;
     port->len_bytes = nb_sample * nb_channels * static_cast<int>(sizeof(int16_t));
@@ -817,46 +816,52 @@ AudioOutPortPtr SwitchAudioAdapter::open_port(int nb_channels, int freq, int nb_
         port->wavebufs[i].state = AudioDriverWaveBufState_Free;
     }
 
+    bool init_ok = true;
     {
         std::lock_guard<std::mutex> lock(driver_mutex);
-        port->mempool_id = audrvMemPoolAdd(&driver, port->pool, port->pool_size);
-        if (port->mempool_id < 0 || !audrvMemPoolAttach(&driver, port->mempool_id)) {
+        const int mempool_id = audrvMemPoolAdd(&driver, port->pool, port->pool_size);
+        if (mempool_id < 0 || !audrvMemPoolAttach(&driver, mempool_id)) {
             LOG_ERROR("audrvMemPoolAdd/Attach failed for audio port");
+            if (mempool_id >= 0) {
+                audrvMemPoolRemove(&driver, mempool_id);
+                audrvUpdate(&driver);
+            }
             free(port->pool);
             port->pool = nullptr;
-            free_voice(voice);
-            return nullptr;
-        }
-
-        if (!audrvVoiceInit(&driver, voice, nb_channels, PcmFormat_Int16, freq)) {
+            init_ok = false;
+        } else if (!audrvVoiceInit(&driver, voice, nb_channels, PcmFormat_Int16, freq)) {
             LOG_ERROR("audrvVoiceInit failed (ch={} freq={})", nb_channels, freq);
-            audrvMemPoolDetach(&driver, port->mempool_id);
-            audrvMemPoolRemove(&driver, port->mempool_id);
-            audrvUpdate(&driver);
-            free(port->pool);
+            audrvMemPoolDetach(&driver, mempool_id);
+            pending_pool_releases.push_back({ mempool_id, port->pool });
             port->pool = nullptr;
-            free_voice(voice);
-            return nullptr;
-        }
-
-        audrvVoiceSetDestinationMix(&driver, voice, AUDREN_FINAL_MIX_ID);
-        audrvVoiceSetPriority(&driver, voice, 0);
-        if (nb_channels == 1) {
-            // Mono voice fanned out to both output channels.
-            audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 0);
-            audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 1);
+            audrvUpdate(&driver);
+            init_ok = false;
         } else {
-            // Stereo identity mapping.
-            audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 0);
-            audrvVoiceSetMixFactor(&driver, voice, 0.0f, 0, 1);
-            audrvVoiceSetMixFactor(&driver, voice, 0.0f, 1, 0);
-            audrvVoiceSetMixFactor(&driver, voice, 1.0f, 1, 1);
+            port->mempool_id = mempool_id;
+            port->voice_id = voice;
+            audrvVoiceSetDestinationMix(&driver, voice, AUDREN_FINAL_MIX_ID);
+            audrvVoiceSetPriority(&driver, voice, 0);
+            if (nb_channels == 1) {
+                // Mono voice fanned out to both output channels.
+                audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 0);
+                audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 1);
+            } else {
+                // Stereo identity mapping.
+                audrvVoiceSetMixFactor(&driver, voice, 1.0f, 0, 0);
+                audrvVoiceSetMixFactor(&driver, voice, 0.0f, 0, 1);
+                audrvVoiceSetMixFactor(&driver, voice, 0.0f, 1, 0);
+                audrvVoiceSetMixFactor(&driver, voice, 1.0f, 1, 1);
+            }
+            audrvVoiceSetVolume(&driver, voice, port->volume);
+            voice_started[voice] = 1;
+            voice_individually_paused[voice] = 0;
+            audrvVoiceSetPaused(&driver, voice, system_paused);
+            audrvUpdate(&driver);
         }
-        audrvVoiceSetVolume(&driver, voice, port->volume);
-        voice_started[voice] = 1;
-        voice_individually_paused[voice] = 0;
-        audrvVoiceSetPaused(&driver, voice, system_paused);
-        audrvUpdate(&driver);
+    }
+    if (!init_ok) {
+        free_voice(voice);
+        return nullptr;
     }
 
     LOG_INFO("Audio port opened on voice {}: {} ch @ {} Hz, {} samples, {} per wavebuf ({:.1f}ms), volume {}",
@@ -1018,7 +1023,7 @@ void SwitchAudioAdapter::reap_detached_pools() {
 }
 
 SwitchAudioOutPort::~SwitchAudioOutPort() {
-    {
+    if (voice_id >= 0 || mempool_id >= 0) {
         std::lock_guard<std::mutex> dlock(adapter.driver_mutex);
         if (voice_id >= 0) {
             audrvVoiceStop(&adapter.driver, voice_id);
