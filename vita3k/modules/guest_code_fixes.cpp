@@ -549,6 +549,16 @@ void find_gravity_rush_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo
             add_toggle(fade + 12, Ptr<const uint8_t>(fade + 12).get(mem), vcvt_x2, sizeof(vcvt_x2));
     }
 
+    // HUDTimer::Update (challenge / race timers): ticks in 1/3000 s units (+/- 100 per frame at 30 fps -> +/- 50 at 60 fps)
+    if (const Address hud_timer = find_one(
+            "96 F8 FA 00 00 28 07 D0 ?? ?? ?? ?? ?? ?? ?? ?? 01 68 64 31 01 60 19 E0 "
+            "?? ?? ?? ?? ?? ?? ?? ?? 01 68 64 39 00 EE 10 1A 00 22 00 EE 90 2A 01 60")) {
+        constexpr uint16_t add_50 = 0x3132; // adds r1,#50
+        constexpr uint16_t sub_50 = 0x3932; // subs r1,#50
+        add_toggle(hud_timer + 18, Ptr<const uint8_t>(hud_timer + 18).get(mem), &add_50, sizeof(add_50));
+        add_toggle(hud_timer + 34, Ptr<const uint8_t>(hud_timer + 34).get(mem), &sub_50, sizeof(sub_50));
+    }
+
     // The two ApplyForce callers that pass constant buoyancy/lift per frame (-3*m and -5*m without g_dt)
     if (const Address lift3 = find_one("80 EF 50 20 04 A9 40 46 F8 EE 08 0A 20 EE 20 0A F0 EE 40 2A 8D ED 04 2B")) {
         constexpr uint16_t half_lift3[] = { 0xEEFF, 0x0A08 }; // vmov.f32 s1,#-1.5
