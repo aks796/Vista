@@ -56,6 +56,7 @@ constexpr const char *NFS_MOST_WANTED = "Hawaii_VITA";
 constexpr const char *EPIC_MICKEY_2 = "LaunchPSVita_Final";
 constexpr const char *DEAD_NATION = "Zombie";
 constexpr const char *UPPERS = "UPPERS";
+constexpr const char *SAO_HOLLOW_FRAGMENT = "pole2";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -1096,6 +1097,94 @@ void find_uppers_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         module.module_name, disp_hook, uppers.toggles.size());
 }
 
+// Sword Art Online: Hollow Fragment (pole2) is a 60 Hz tick engine whose gameplay loops scale movement, animation,
+// timers and fades by elapsed 60 Hz vcounts (from sceDisplayGetVcount), while pacing frames by looping
+// sceDisplayWaitVblankStartCB until elapsed >= g_min_vblanks. Boot init sets g_min_vblanks = 2 (30 fps), and CriMana
+// video playback temporarily saves/restores it around g_min_vblanks = 1. Hooking set/get_min_vblanks to use 1 when the
+// vblank is above 60 Hz unlocks 60 fps at 1.0x speed while preserving the game's saved value across videos and live
+// 60/120 Hz switches. Its CRI Atom sound server ticks from a display vblank callback, so we also gate that callback to
+// once per 60 Hz vcount without enabling keep_60hz (which would force 2-vblank waits on sceDisplayWaitSetFrameBufCB).
+struct {
+    Address min_vblanks = 0; // g_min_vblanks (uint32_t)
+    Address movie_save_ret = 0; // return address in movie_start saving g_min_vblanks before setting 1
+    Address sound_mgr = 0; // pointer to CRI Atom sound manager loaded by the vblank callback
+    std::atomic<uint32_t> game_min_vblanks{ 2 };
+    std::atomic<bool> fast{ false };
+    std::atomic<uint64_t> last_snd_vcount{ ~0ULL };
+} sao;
+
+void find_sao_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    sao.min_vblanks = 0;
+    sao.movie_save_ret = 0;
+    sao.sound_mgr = 0;
+    sao.game_min_vblanks.store(2u, std::memory_order_relaxed);
+    sao.fast.store(false, std::memory_order_relaxed);
+    sao.last_snd_vcount.store(~0ULL, std::memory_order_relaxed);
+
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+
+    // Frame wait loop: calls sceDisplayWaitVblankStartCB, get_min_vblanks, sceDisplayGetVcount, loops while elapsed < min
+    const Address wait_fn = find_one(
+        "70 B5 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 06 1C ?? ?? ?? ?? 21 68 05 1C 68 1A 00 28 01 DA 10 F5 80 30 B0 42 EF DB");
+    // CriMana movie start: saves get_min_vblanks(), then calls set_min_vblanks(1)
+    const Address movie_start = find_one(
+        "10 B5 04 1C ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 08 60 01 20 ?? ?? ?? ?? 14 F1 10 00");
+    // CRI Atom vblank callback: checks callback UID, loads *sound_mgr, calls sound server tick if non-null
+    const Address snd_cb = find_one(
+        "10 B5 ?? ?? ?? ?? ?? ?? ?? ?? 09 68 81 42 07 D1 ?? ?? ?? ?? ?? ?? ?? ?? 00 68 08 B1 ?? ?? ?? ?? 00 20 10 BD");
+    if (!wait_fn || !movie_start || !snd_cb)
+        return;
+
+    const Address get_min = call_target(mem, wait_fn + 14);
+    const Address set_min = get_min - 12;
+    constexpr uint16_t set_min_tail[] = { 0x6008, 0x4770 }; // str r0,[r1]; bx lr
+    constexpr uint16_t get_min_tail[] = { 0x6800, 0x4770 }; // ldr r0,[r0]; bx lr
+    if (call_target(mem, wait_fn + 54) != get_min
+        || call_target(mem, movie_start + 4) != get_min
+        || call_target(mem, movie_start + 20) != set_min
+        || !is_valid_addr_range_size(mem, set_min, 24)
+        || !is_mov(mem, set_min, 0xF240, 1) || !is_mov(mem, set_min + 4, 0xF2C0, 1)
+        || std::memcmp(Ptr<const uint8_t>(set_min + 8).get(mem), set_min_tail, sizeof(set_min_tail)) != 0
+        || !is_mov(mem, get_min, 0xF240, 0) || !is_mov(mem, get_min + 4, 0xF2C0, 0)
+        || std::memcmp(Ptr<const uint8_t>(get_min + 8).get(mem), get_min_tail, sizeof(get_min_tail)) != 0
+        || !is_mov(mem, snd_cb + 16, 0xF240, 0) || !is_mov(mem, snd_cb + 20, 0xF2C0, 0))
+        return;
+
+    const Address min_vblanks = mov_value(mem, get_min, get_min + 4);
+    const Address sound_mgr = mov_value(mem, snd_cb + 16, snd_cb + 20);
+    if (mov_value(mem, set_min, set_min + 4) != min_vblanks
+        || !is_valid_addr_range_size(mem, min_vblanks, sizeof(uint32_t))
+        || !is_valid_addr_range_size(mem, sound_mgr, sizeof(Address)))
+        return;
+
+    const Address get_stub = create_hle_stub(mem, 0x6A4E8B21, "saoGetMinVblanks");
+    const Address set_stub = create_hle_stub(mem, 0x6A4E8B22, "saoSetMinVblanks");
+    const Address snd_stub = create_hle_stub(mem, 0x6A4E8B23, "saoSoundVblank");
+    if (!get_stub || !set_stub || !snd_stub)
+        return;
+
+    const auto get_jump = branch_code(get_stub, false);
+    const auto set_jump = branch_code(set_stub, false);
+    const auto snd_call = branch_code(snd_stub, true);
+    if (!write_guest_code(mem, get_min, get_jump.data(), sizeof(get_jump))
+        || !write_guest_code(mem, set_min, set_jump.data(), sizeof(set_jump))
+        || !write_guest_code(mem, snd_cb + 16, snd_call.data(), sizeof(snd_call)))
+        return;
+
+    sao.min_vblanks = min_vblanks;
+    sao.movie_save_ret = movie_start + 8;
+    sao.sound_mgr = sound_mgr;
+    const uint32_t initial_min = *Ptr<const uint32_t>(min_vblanks).get(mem);
+    if (initial_min != 0)
+        sao.game_min_vblanks.store(initial_min, std::memory_order_relaxed);
+    LOG_INFO("{}: Sword Art Online: Hollow Fragment 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, sound vblank at 0x{:08X})",
+        module.module_name, get_min, snd_cb + 16);
+}
+
 } // namespace
 
 EXPORT(Address, epicMickeyPhysicsWorld) {
@@ -1257,6 +1346,37 @@ EXPORT(float, uppersGetSpeed) {
     return speed;
 }
 
+EXPORT(uint32_t, saoGetMinVblanks) {
+    const uint32_t game_min = sao.game_min_vblanks.load(std::memory_order_relaxed);
+    const bool fast = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    const uint32_t effective = (fast && game_min > 1u) ? 1u : game_min;
+    if (sao.min_vblanks && is_valid_addr_range_size(emuenv.mem, sao.min_vblanks, sizeof(uint32_t)))
+        *Ptr<uint32_t>(sao.min_vblanks).get(emuenv.mem) = effective;
+    if (fast != sao.fast.exchange(fast, std::memory_order_relaxed))
+        LOG_INFO("Sword Art Online: Hollow Fragment: {} fps", fast ? 60 : 30);
+    const Address from = emuenv.kernel.get_thread(thread_id)->cpu->get_lr() & ~1u;
+    if (from == sao.movie_save_ret)
+        return game_min;
+    return effective;
+}
+
+EXPORT(void, saoSetMinVblanks, uint32_t vblanks) {
+    sao.game_min_vblanks.store(vblanks, std::memory_order_relaxed);
+    const bool fast = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    const uint32_t effective = (fast && vblanks > 1u) ? 1u : vblanks;
+    if (sao.min_vblanks && is_valid_addr_range_size(emuenv.mem, sao.min_vblanks, sizeof(uint32_t)))
+        *Ptr<uint32_t>(sao.min_vblanks).get(emuenv.mem) = effective;
+}
+
+EXPORT(Address, saoSoundVblank) {
+    const uint64_t vc = emuenv.display.vcount_60hz.load(std::memory_order_relaxed);
+    if (vc == sao.last_snd_vcount.exchange(vc, std::memory_order_relaxed))
+        return 0;
+    return (sao.sound_mgr && is_valid_addr_range_size(emuenv.mem, sao.sound_mgr, sizeof(Address)))
+        ? *Ptr<const Address>(sao.sound_mgr).get(emuenv.mem)
+        : 0;
+}
+
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
@@ -1270,6 +1390,8 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
     }
     if (std::strcmp(module.module_name, UPPERS) == 0)
         find_uppers_frame_rate(emuenv, module);
+    if (std::strcmp(module.module_name, SAO_HOLLOW_FRAGMENT) == 0)
+        find_sao_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank
