@@ -179,6 +179,7 @@ COMMAND_SET_STATE(uniform_ring) {
 COMMAND_SET_STATE(viewport) {
     TRACY_FUNC_COMMANDS_SET_STATE(viewport);
     const bool flat = helper.pop<bool>();
+    const bool previous_flat = render_context->record.viewport_flat;
     render_context->record.viewport_flat = flat;
 
     const float previous_flip_y = render_context->record.viewport_flip[1];
@@ -249,6 +250,28 @@ COMMAND_SET_STATE(viewport) {
 #ifdef __SWITCH__
         case Backend::Deko3D:
             deko3d::sync_viewport_flat(*static_cast<deko3d::DKContext *>(render_context));
+            break;
+#endif
+
+        default:
+            REPORT_MISSING(renderer.current_backend);
+            break;
+        }
+    }
+
+    if (previous_flat != flat && render_context->record.cull_mode != SCE_GXM_CULL_NONE) {
+        switch (renderer.current_backend) {
+        case Backend::OpenGL:
+            gl::sync_cull(render_context->record);
+            break;
+
+        case Backend::Vulkan:
+            vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
+            break;
+
+#ifdef __SWITCH__
+        case Backend::Deko3D:
+            deko3d::refresh_pipeline(*static_cast<deko3d::DKContext *>(render_context));
             break;
 #endif
 

@@ -76,6 +76,9 @@ static uint64_t hash_pipeline_record(const GxmRecordState &record) {
     zero(record.back_side_fragment_program_mode);
     if (record.two_sided != SCE_GXM_TWO_SIDED_ENABLED)
         zero(record.back_stencil_state_op);
+    zero(record.viewport_flat);
+    if (record.viewport_flat)
+        zero(record.cull_mode);
     return XXH3_64bits(block, record_pipeline_len);
 }
 
@@ -1386,7 +1389,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
     const vk::PipelineRasterizationStateCreateInfo rasterizer{
         .depthClampEnable = state.features.support_clip_distance ? VK_TRUE : VK_FALSE,
         .polygonMode = translate_polygon_mode(record.front_polygon_mode),
-        .cullMode = translate_cull_mode(record.cull_mode),
+        .cullMode = translate_cull_mode(record.viewport_flat ? SCE_GXM_CULL_NONE : record.cull_mode),
         // front face is always counter clockwise
         .frontFace = vk::FrontFace::eCounterClockwise,
         .depthBiasEnable = !maskupdate,

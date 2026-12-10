@@ -208,8 +208,8 @@ void sync_clipping(const GLState &state, GLContext &context) {
 }
 
 void sync_cull(const GxmRecordState &state) {
-    // Culling.
-    switch (state.cull_mode) {
+    // Culling is bypassed when the viewport transform is disabled.
+    switch (state.viewport_flat ? SCE_GXM_CULL_NONE : state.cull_mode) {
     case SCE_GXM_CULL_CCW:
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);

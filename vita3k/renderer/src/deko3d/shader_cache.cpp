@@ -126,6 +126,9 @@ static uint64_t hash_pipeline_record(const GxmRecordState &record) {
     zero(record.back_side_fragment_program_mode);
     if (record.two_sided != SCE_GXM_TWO_SIDED_ENABLED)
         zero(record.back_stencil_state_op);
+    zero(record.viewport_flat);
+    if (record.viewport_flat)
+        zero(record.cull_mode);
     return XXH3_64bits(block, record_pipeline_len);
 }
 
@@ -983,7 +986,7 @@ void ShaderCache::build_pipeline(Pipeline &pipeline, DKContext &context, MemStat
     // the Vita has no near and far planes: depth is clamped, and the shader clips with its own distances
     rasterizer.depthClampEnable = state.features.support_clip_distance;
     rasterizer.polygonModeFront = rasterizer.polygonModeBack = translate_polygon_mode(record.front_polygon_mode);
-    rasterizer.cullMode = translate_cull_mode(record.cull_mode);
+    rasterizer.cullMode = translate_cull_mode(record.viewport_flat ? SCE_GXM_CULL_NONE : record.cull_mode);
     // front face is always counter clockwise
     rasterizer.frontFace = DkFrontFace_CCW;
     rasterizer.provokingVertex = DkProvokingVertex_First;

@@ -142,7 +142,7 @@ std::span<const OverlapCutter::Part> OverlapCutter::cut_draw(const GxmRecordStat
             const auto same = [](const Point &a, const Point &b) { return a.x == b.x && a.y == b.y; };
             return same(corner[0], corner[1]) || same(corner[1], corner[2]) || same(corner[0], corner[2]);
         };
-        const bool has_sides = record.cull_mode != SCE_GXM_CULL_NONE || record.two_sided == SCE_GXM_TWO_SIDED_ENABLED;
+        const bool has_sides = (!record.viewport_flat && record.cull_mode != SCE_GXM_CULL_NONE) || record.two_sided == SCE_GXM_TWO_SIDED_ENABLED;
         const std::span<const uint32_t> part_ends = cut();
         for (const uint32_t end : part_ends.first(part_ends.size() - 1)) {
             if (!is_strip) {

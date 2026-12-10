@@ -145,8 +145,10 @@ struct GxmRecordState {
     bool is_gamma_corrected = false;
     // the scene has no color surface and nothing can observe the fragment color, see cmd_handle_draw
     bool skip_color_output = false;
+    // with the viewport disabled (pre-transformed screen-space vertices), face culling is bypassed
+    bool viewport_flat = false;
 
-    uint8_t _padding[5] = {};
+    uint8_t _padding[4] = {};
 
     // Do not put any state not used for the Vulkan pipeline creation before vertex_streams
     std::array<GXMStreamInfo, SCE_GXM_MAX_VERTEX_STREAMS> vertex_streams;
@@ -158,7 +160,6 @@ struct GxmRecordState {
     SceGxmColorSurface color_surface;
     SceGxmDepthStencilSurface depth_stencil_surface;
 
-    bool viewport_flat = false;
     std::array<float, 4> viewport_flip = { 1.0f, 1.0f, 1.0f, 1.0f };
     float z_offset = 0.5f;
     float z_scale = 0.5f;
