@@ -53,6 +53,7 @@ struct GuestCodeFix {
 
 constexpr const char *NFS_MOST_WANTED = "Hawaii_VITA";
 constexpr const char *EPIC_MICKEY_2 = "LaunchPSVita_Final";
+constexpr const char *DEAD_NATION = "Zombie";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -763,6 +764,74 @@ bool find_jak_ticks(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     return stub && write_guest_code(mem, sites.front(), code, sizeof(code));
 }
 
+// Dead Nation paces its display callback with sceDisplayWaitVblankStartMulti(2), so a 120 Hz vblank alone runs
+// the game at 60 fps and double speed. Its TimingConfig stores { update_fps, update_dt, render_fps, render_dt }
+// initialized to 30 fps in Game's constructor, and gameplay also clamps real_dt up to 1/30 and passes a fixed
+// 1/30 to a worker job. A per-frame hook in MainFrameTick updates TimingConfig and toggles those constants
+// between 30 fps and 60 fps following active_vblank_rate.
+struct {
+    Address tc_ptr = 0; // global pointer to TimingConfig
+    Address flag = 0; // byte checked in MainFrameTick before stepping the simulation
+    bool fast = false;
+    std::vector<TogglePatch> toggles;
+} dead_nation;
+
+void find_dead_nation_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    dead_nation = {};
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+    const auto add_movt_toggle = [&](std::vector<TogglePatch> &toggles, Address at, uint32_t expected_slow, uint32_t fast_val) {
+        const uint32_t reg = mov_reg(mem, at);
+        if (!is_mov(mem, at, 0xF2C0, reg) || mov_immediate(mem, at) != expected_slow)
+            return;
+        const auto slow = thumb_mov(0xF2C0, reg, expected_slow);
+        const auto fast = thumb_mov(0xF2C0, reg, fast_val);
+        TogglePatch patch{ .at = at, .size = sizeof(slow) };
+        std::memcpy(patch.slow.data(), slow.data(), sizeof(slow));
+        std::memcpy(patch.fast.data(), fast.data(), sizeof(fast));
+        toggles.push_back(patch);
+    };
+
+    // MainFrameTick: movw/movt r0,flag; ldrb r0,[r0]; cbnz; vldr s0,[r4,#16]; ldr r0,[r4,#4]; vmov s3,#8.0; vldr s1,[r0,#8]; vldr s4,[r0,#16]
+    const Address hook = find_one(
+        "?? ?? ?? ?? ?? ?? ?? ?? 00 78 ?? B9 94 ED 04 0A 60 68 F2 EE 00 1A D0 ED 02 0A 90 ED 04 2A E0 68 60 EE A1 1A B0 EE 42 1A");
+    // Game ctor: movw r0,tc_ptr; movs r6,#0; strb.w r6,[r5,#0x125]; movt r0,tc_ptr; ldr r0,[r0]; vmov s0,#30.0; ldr r1,[r0]; ldr r1,[r1,#12]; blx r1
+    const Address ctor = find_one(
+        "?? ?? ?? ?? 00 26 85 F8 25 61 ?? ?? ?? ?? 00 68 B3 EE 0E 0A 01 68 C9 68 88 47");
+    if (!hook || !ctor
+        || !is_mov(mem, hook, 0xF240, 0) || !is_mov(mem, hook + 4, 0xF2C0, 0)
+        || !is_mov(mem, ctor, 0xF240, 0) || !is_mov(mem, ctor + 10, 0xF2C0, 0))
+        return;
+
+    const Address flag = mov_value(mem, hook, hook + 4);
+    const Address tc_ptr = mov_value(mem, ctor, ctor + 10);
+    if (!is_valid_addr_range_size(mem, flag, 1) || !is_valid_addr_range_size(mem, tc_ptr, sizeof(Address)))
+        return;
+
+    const Address stub = create_hle_stub(mem, 0xD41E7A53, "deadNationSyncRate");
+    const auto call = branch_code(stub, true);
+    if (!stub || !write_guest_code(mem, hook, call.data(), sizeof(call)))
+        return;
+
+    std::vector<TogglePatch> toggles;
+    // Gameplay real_dt minimum clamp: 1/30 (0x3D088889) -> 1/60 (0x3C888889)
+    if (const Address s = find_one("48 F6 89 00 C3 F6 08 50 00 EE 90 0A 4C F6 CE 40 C3 F6 4C 50 01 EE 10 0A 00 21 B4 EE 60 0A F1 EE 10 FA B8 BF B0 EE 60 0A"))
+        add_movt_toggle(toggles, s + 4, 0x3D08u, 0x3C88u);
+    // Gameplay worker ring-buffer job: fixed 1/30 -> 1/60
+    if (const Address s = find_one("48 F6 89 0E C3 F6 08 5E 00 EE 10 EA DB F8 7C E0 52 46 03 96 43 46 CD F8 14 E0"))
+        add_movt_toggle(toggles, s + 4, 0x3D08u, 0x3C88u);
+    // FPS display clamp: 29.97f (0x41EFC28F) -> 59.94f (0x426FC28F)
+    if (const Address s = find_one("F5 EE 00 0A 4C F2 8F 22 30 EE 01 0A C4 F2 EF 12 01 EE 10 2A 30 EE 21 0A 01 31 01 60 20 EE 20 0A"))
+        add_movt_toggle(toggles, s + 12, 0x41EFu, 0x426Fu);
+
+    dead_nation = { .tc_ptr = tc_ptr, .flag = flag, .fast = false, .toggles = std::move(toggles) };
+    LOG_INFO("{}: Dead Nation 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, {} toggle patches)",
+        module.module_name, hook, dead_nation.toggles.size());
+}
+
 } // namespace
 
 EXPORT(Address, epicMickeyPhysicsWorld) {
@@ -856,11 +925,39 @@ EXPORT(int, ratchetHideNextTick) {
     return ratchet.hidden;
 }
 
+EXPORT(uint32_t, deadNationSyncRate) {
+    MemState &mem = emuenv.mem;
+    const bool fast = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    if (fast != dead_nation.fast) {
+        dead_nation.fast = fast;
+        for (const TogglePatch &patch : dead_nation.toggles)
+            write_guest_code(mem, patch.at, (fast ? patch.fast : patch.slow).data(), patch.size);
+        LOG_INFO("Dead Nation: {} fps", fast ? 60 : 30);
+    }
+    if (dead_nation.tc_ptr && is_valid_addr_range_size(mem, dead_nation.tc_ptr, sizeof(Address))) {
+        const Address tc = *Ptr<const Address>(dead_nation.tc_ptr).get(mem);
+        if (tc && is_valid_addr_range_size(mem, tc + 4, 4 * sizeof(float))) {
+            const float target_fps = fast ? 60.f : 30.f;
+            float *const fields = Ptr<float>(tc + 4).get(mem);
+            if ((fields[0] == 30.f || fields[0] == 60.f) && fields[0] != target_fps) {
+                const float target_dt = 1.f / target_fps;
+                fields[0] = target_fps;
+                fields[1] = target_dt;
+                fields[2] = target_fps;
+                fields[3] = target_dt;
+            }
+        }
+    }
+    return is_valid_addr_range_size(mem, dead_nation.flag, 1) ? *Ptr<const uint8_t>(dead_nation.flag).get(mem) : 0u;
+}
+
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
     if (is_module(module, EPIC_MICKEY_2))
         find_epic_mickey_frame_rate(emuenv, module);
+    if (std::strcmp(module.module_name, DEAD_NATION) == 0)
+        find_dead_nation_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "eboot") == 0)
         find_gravity_rush_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
