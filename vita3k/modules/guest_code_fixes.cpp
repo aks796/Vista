@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -54,6 +55,7 @@ struct GuestCodeFix {
 constexpr const char *NFS_MOST_WANTED = "Hawaii_VITA";
 constexpr const char *EPIC_MICKEY_2 = "LaunchPSVita_Final";
 constexpr const char *DEAD_NATION = "Zombie";
+constexpr const char *UPPERS = "UPPERS";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -871,6 +873,219 @@ void find_senran_kagura_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInf
         module.module_name, site);
 }
 
+// Uppers runs at 30 fps (sceDisplayWaitVblankStartMulti(2)) with its combat, movement, camera, effects and
+// animation speed driven through a global speed multiplier (1.0f normally, < 1.0f in slow-motion) plus a small
+// set of per-frame 1/30 and vblank-interval consumers. At a vblank above 60 Hz, we pace the display callback to
+// 60 fps, return half the speed multiplier from its getter (leaving the global itself at 1.0f so slow-mo writes
+// and direct < 1.0f checks stay intact), halve skeletal animation steps in vfunc[+88] (skipping the getter's
+// halving for its sole caller into vfunc[+88]), and toggle the remaining 30 Hz constants and < 1.0f getter checks.
+struct {
+    Address interval = 0; // global uint32_t vblank interval (2 in gameplay, 1 in menus)
+    Address speed = 0; // global float speed multiplier (1.0f normal, < 1.0f slow-mo)
+    Address char_tick_v88_ret = 0; // return address of the sole get_speed() call feeding vfunc[+88]
+    std::atomic<bool> fast{ false };
+    std::vector<TogglePatch> toggles;
+} uppers;
+
+void find_uppers_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    uppers.interval = 0;
+    uppers.speed = 0;
+    uppers.char_tick_v88_ret = 0;
+    uppers.fast.store(false, std::memory_order_relaxed);
+    uppers.toggles.clear();
+
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+    const auto add_toggle = [&](std::vector<TogglePatch> &toggles, Address at, const void *slow_bytes, const void *fast_bytes, uint8_t size) {
+        TogglePatch patch{ .at = at, .size = size };
+        std::memcpy(patch.slow.data(), slow_bytes, size);
+        std::memcpy(patch.fast.data(), fast_bytes, size);
+        toggles.push_back(patch);
+    };
+    const auto add_movt_toggle = [&](std::vector<TogglePatch> &toggles, Address at, uint32_t expected_slow, uint32_t fast_val) {
+        const uint32_t reg = mov_reg(mem, at);
+        if (!is_mov(mem, at, 0xF2C0, reg) || mov_immediate(mem, at) != expected_slow)
+            return;
+        const auto slow = thumb_mov(0xF2C0, reg, expected_slow);
+        const auto fast = thumb_mov(0xF2C0, reg, fast_val);
+        add_toggle(toggles, at, slow.data(), fast.data(), sizeof(slow));
+    };
+
+    // Display callback: strd r2,r3,[sp,#16]; adds r0,r1,#0; movs r1,#1; blx SetFrameBuf; movw/movt r0,interval; ldr r0,[r0]; blx WaitVblankStartMulti
+    const Address disp_cb = find_one(
+        "5F F4 70 72 5F F4 08 73 CD E9 04 23 08 1C 01 21 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 00 68 ?? ?? ?? ??");
+    // Fighter tick calling get_speed() and passing s0 into vfunc[+88]
+    const Address char_v88 = find_one(
+        "?? ?? ?? ?? 21 68 20 1C 89 6D 88 47 20 1C ?? ?? ?? ?? 21 68 20 1C D1 F8 8C 10 88 47");
+    // Model animation vfunc[+88] wrapper (20 bytes)
+    const Address anim_v88 = find_one(
+        "10 B5 01 68 F0 EE 40 0A B7 EE 00 0A CA 6D 01 1C 90 47 10 BD");
+    if (!disp_cb || !char_v88 || !anim_v88)
+        return;
+
+    const Address disp_hook = disp_cb + 20;
+    const Address get_speed = call_target(mem, char_v88);
+    constexpr uint16_t get_speed_tail[] = { 0xED90, 0x0A00, 0x4770 }; // vldr s0,[r0]; bx lr
+    if (!is_mov(mem, disp_hook, 0xF240, 0) || !is_mov(mem, disp_hook + 4, 0xF2C0, 0)
+        || !is_valid_addr_range_size(mem, get_speed, 14)
+        || !is_mov(mem, get_speed, 0xF240, 0) || !is_mov(mem, get_speed + 4, 0xF2C0, 0)
+        || std::memcmp(Ptr<const uint8_t>(get_speed + 8).get(mem), get_speed_tail, sizeof(get_speed_tail)) != 0)
+        return;
+
+    const Address interval = mov_value(mem, disp_hook, disp_hook + 4);
+    const Address speed = mov_value(mem, get_speed, get_speed + 4);
+    if (!is_valid_addr_range_size(mem, interval, sizeof(uint32_t)) || !is_valid_addr_range_size(mem, speed, sizeof(float)))
+        return;
+
+    const Address sync_stub = create_hle_stub(mem, 0x91B4C6D2, "uppersSyncRate");
+    const Address speed_stub = create_hle_stub(mem, 0x91B4C6D3, "uppersGetSpeed");
+    if (!sync_stub || !speed_stub)
+        return;
+    const auto sync_call = branch_code(sync_stub, true);
+    const auto speed_jump = branch_code(speed_stub, false);
+    if (!write_guest_code(mem, disp_hook, sync_call.data(), sizeof(sync_call))
+        || !write_guest_code(mem, get_speed, speed_jump.data(), sizeof(speed_jump)))
+        return;
+
+    std::vector<TogglePatch> toggles;
+
+    // Rewrite vfunc[+88] into a 20-byte tail call that scales s0 by s1 (1.0f at 30 fps, 0.5f at 60 fps) so runtime toggles flip a single 4-byte instruction
+    constexpr uint16_t anim_v88_tail[] = {
+        0x6801, // ldr r1,[r0,#0]
+        0x6DCA, // ldr r2,[r1,#92]
+        0x0001, // movs r1,r0
+        0xEEF7, 0x0A00, // vmov.f32 s1,#1.0 (toggled to #0.5 at 60 fps)
+        0xEE60, 0x0A20, // vmul.f32 s1,s0,s1
+        0xEEB7, 0x0A00, // vmov.f32 s0,#1.0
+        0x4710, // bx r2
+    };
+    constexpr uint16_t vmov_s1_1[] = { 0xEEF7, 0x0A00 };
+    constexpr uint16_t vmov_s1_half[] = { 0xEEF6, 0x0A00 };
+    if (write_guest_code(mem, anim_v88, anim_v88_tail, sizeof(anim_v88_tail)))
+        add_toggle(toggles, anim_v88 + 6, vmov_s1_1, vmov_s1_half, sizeof(vmov_s1_1));
+
+    // Character movement vertical speed: reuse s2 (already from get_speed()) instead of reading raw speed directly
+    if (const Address s = find_one(
+            "B0 EE 40 1A 9B ED 04 0A DB ED 05 0A DB ED 06 1A ?? ?? ?? ?? ?? ?? ?? ?? 20 EE 01 0A 60 EE 81 0A 21 EE 81 1A "
+            "D0 ED 00 1A 8B ED 04 0A CB ED 05 0A 8B ED 06 1A 21 EE 88 8A")) {
+        if (is_mov(mem, s + 16, 0xF240, 0) && is_mov(mem, s + 20, 0xF2C0, 0) && mov_value(mem, s + 16, s + 20) == speed) {
+            constexpr uint16_t save_s2[] = { 0xEEB0, 0x2A41, 0xBF00, 0xBF00 }; // vmov.f32 s4,s2; nop; nop
+            constexpr uint16_t load_s3[] = { 0xEEF0, 0x1A42 }; // vmov.f32 s3,s4
+            write_guest_code(mem, s + 16, save_s2, sizeof(save_s2));
+            write_guest_code(mem, s + 36, load_s3, sizeof(load_s3));
+        }
+    }
+
+    // Callers of get_speed() that check "speed < 1.0f" to detect active slow-motion: toggle threshold 1.0f -> 0.5f
+    constexpr uint16_t vcmp_s0_s1[] = { 0xEEB4, 0x0A60 };
+    for (const SceKernelSegmentInfo &segment : module.segments) {
+        if ((segment.perms & 1) == 0 || !segment.vaddr || segment.memsz < 16)
+            continue;
+        const Address seg_start = segment.vaddr.address();
+        const Address seg_end = seg_start + segment.memsz - 14;
+        const uint8_t *const code = segment.vaddr.cast<const uint8_t>().get(mem);
+        for (Address addr = seg_start; addr <= seg_end; addr += 2) {
+            const size_t off = addr - seg_start;
+            uint16_t hw[2];
+            std::memcpy(hw, code + off, sizeof(hw));
+            if ((hw[0] & 0xF800) != 0xF000 || (hw[1] & 0xD000) != 0xD000)
+                continue;
+            if (call_target(mem, addr) != get_speed)
+                continue;
+            if (std::memcmp(code + off + 4, vmov_s1_1, sizeof(vmov_s1_1)) != 0)
+                continue;
+            if (std::memcmp(code + off + 8, vcmp_s0_s1, sizeof(vcmp_s0_s1)) == 0
+                || std::memcmp(code + off + 10, vcmp_s0_s1, sizeof(vcmp_s0_s1)) == 0)
+                add_toggle(toggles, addr + 4, vmov_s1_1, vmov_s1_half, sizeof(vmov_s1_1));
+        }
+    }
+
+    // Vblank-interval consumers that expect 1 at 60 fps and 2 at 30 fps (shader tick counter, dt table, audio fade)
+    const std::vector<Address> pres_cnt = find_code(mem, module, parse_bytes("01 68 ?? ?? ?? ?? 12 68 89 18 01 60 ?? ?? ?? ??"));
+    if (pres_cnt.size() == 2) {
+        constexpr uint16_t mov_r2_1 = 0x2201; // movs r2,#1
+        for (Address s : pres_cnt) {
+            if (is_mov(mem, s - 8, 0xF240, 2) && is_mov(mem, s + 2, 0xF2C0, 2) && mov_value(mem, s - 8, s + 2) == interval)
+                add_toggle(toggles, s + 6, Ptr<const uint8_t>(s + 6).get(mem), &mov_r2_1, sizeof(mov_r2_1));
+        }
+    }
+    if (const Address s = find_one("?? ?? ?? ?? ?? ?? ?? ?? 09 68 ?? ?? ?? ?? ?? ?? ?? ?? 89 00 8B 18 93 ED 00 0A")) {
+        if (is_mov(mem, s, 0xF240, 1) && is_mov(mem, s + 4, 0xF2C0, 1) && mov_value(mem, s, s + 4) == interval) {
+            constexpr uint16_t mov_r1_1 = 0x2101; // movs r1,#1
+            add_toggle(toggles, s + 8, Ptr<const uint8_t>(s + 8).get(mem), &mov_r1_1, sizeof(mov_r1_1));
+        }
+    }
+    if (const Address s = find_one("?? ?? ?? ?? 02 90 ?? ?? ?? ?? 0D 68 ?? ?? ?? ?? ?? ?? ?? ?? 86 19 C7 19 01 24")) {
+        if (is_mov(mem, s, 0xF240, 1) && is_mov(mem, s + 6, 0xF2C0, 1) && mov_value(mem, s, s + 6) == interval) {
+            constexpr uint16_t mov_r5_1 = 0x2501; // movs r5,#1
+            add_toggle(toggles, s + 10, Ptr<const uint8_t>(s + 10).get(mem), &mov_r5_1, sizeof(mov_r5_1));
+        }
+    }
+
+    // Direct arithmetic readers of raw speed global (scale their fixed multipliers by 0.5 at 60 fps)
+    const std::vector<Address> anim_2x = find_code(mem, module, parse_bytes("C4 EF 10 16 10 6A C1 6D A1 F9 8F 2C 04 31 A1 F9 8F 1C"));
+    if (anim_2x.size() == 2) {
+        constexpr uint16_t d17_1[] = { 0xEFC7, 0x1F10 }; // vmov.f32 d17,#1.0
+        for (Address s : anim_2x)
+            add_toggle(toggles, s, Ptr<const uint8_t>(s).get(mem), d17_1, sizeof(d17_1));
+    }
+    const std::vector<Address> qtr_spd = find_code(mem, module, parse_bytes(
+        "?? ?? ?? ?? F5 EE 00 0A ?? ?? ?? ?? 90 ED 00 1A 00 20 00 EE 10 0A ?? ?? 00 21 61 EE 20 0A"));
+    if (qtr_spd.size() == 2) {
+        constexpr uint16_t s1_eighth[] = { 0xEEF4, 0x0A00 }; // vmov.f32 s1,#0.125
+        for (Address s : qtr_spd) {
+            if (is_mov(mem, s, 0xF240, 0) && is_mov(mem, s + 8, 0xF2C0, 0) && mov_value(mem, s, s + 8) == speed)
+                add_toggle(toggles, s + 4, Ptr<const uint8_t>(s + 4).get(mem), s1_eighth, sizeof(s1_eighth));
+        }
+    }
+    if (const Address s = find_one("5F F4 03 70 62 EF B2 01 C3 F6 AB 60 81 EE 90 0B 63 EF B1 0D"))
+        add_movt_toggle(toggles, s + 8, 0x3EABu, 0x3E2Bu); // 1/3 -> 1/6
+    if (const Address s = find_one("4A F6 AB 26 ?? ?? ?? ?? C3 F6 AA 56 80 EE 90 6B"))
+        add_movt_toggle(toggles, s + 8, 0x3DAAu, 0x3D2Au); // 1/12 -> 1/24
+    if (const Address s = find_one("4C F6 CD 42 ?? ?? ?? ?? D1 ED 00 0A C3 F6 CC 52 01 EE 10 2A 01 28 05 D1 49 F6 9A 10 C3 F6 99 60 01 EE 10 0A")) {
+        add_movt_toggle(toggles, s + 12, 0x3DCCu, 0x3D4Cu); // 0.1f -> 0.05f
+        add_movt_toggle(toggles, s + 28, 0x3E99u, 0x3E19u); // 0.3f -> 0.15f
+    }
+
+    // Per-frame hardcoded 1/30 (0x3D088889) -> 1/60 (0x3C888889) timers and blend rates
+    struct RateSite {
+        const char *pattern;
+        uint32_t movt_off;
+        size_t expected;
+    };
+    // clang-format off
+    constexpr RateSite rate_sites[] = {
+        { "48 F6 89 00 C7 F8 C0 11 C7 F8 C4 11 ?? ?? ?? ?? C7 F8 8C 11 C3 F6 08 50", 20, 1 },
+        { "48 F6 89 02 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? C3 F6 08 52 08 EE 90 2A C9 18 20 EE 20 0A", 14, 1 },
+        { "48 F6 89 00 21 68 C3 F6 08 50 00 EE 10 0A 08 1C ?? ?? ?? ??", 6, 1 },
+        { "48 F6 89 01 C3 F6 08 51 81 EE 90 1B 04 F6 5C 60 E0 F9 8F 0C 60 EF A1 0D", 4, 1 },
+        { "48 F6 89 01 C0 F8 10 27 C0 F8 30 2D C3 F6 08 51 C0 F8 34 2D", 12, 1 },
+        { "48 F6 89 00 4A EF 22 2D C3 F6 08 50 40 EF A6 0D 86 EE 90 0B 62 EF A5 2D", 8, 1 },
+        { "48 F6 89 01 C7 F8 3C 05 C3 F6 08 51 C7 F8 E0 86 C7 F8 EC 86", 8, 1 },
+        { "48 F6 89 00 C3 F6 08 50 81 EE 90 0B 60 EF A1 0D F9 FF A0 11 C7 EF 10 2F", 4, 1 },
+        { "48 F6 89 00 C3 F6 08 50 81 EE 90 0B 60 EF A1 0D F9 FF A0 11 F4 FF 21 1C F9 FF 21 11 04 F2 4C 60", 4, 2 },
+        { "48 F6 89 03 C5 F8 C8 62 C3 F6 08 53 C5 F8 B8 22", 8, 1 },
+    };
+    // clang-format on
+    for (const RateSite &site : rate_sites) {
+        const std::vector<Address> hits = find_code(mem, module, parse_bytes(site.pattern));
+        if (hits.size() != site.expected)
+            continue;
+        for (Address hit : hits)
+            add_movt_toggle(toggles, hit + site.movt_off, 0x3D08u, 0x3C88u);
+    }
+
+    uppers.interval = interval;
+    uppers.speed = speed;
+    uppers.char_tick_v88_ret = char_v88 + 4;
+    uppers.toggles = std::move(toggles);
+    LOG_INFO("{}: Uppers 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, {} toggle patches)",
+        module.module_name, disp_hook, uppers.toggles.size());
+}
+
 } // namespace
 
 EXPORT(Address, epicMickeyPhysicsWorld) {
@@ -1002,6 +1217,36 @@ EXPORT(uint32_t, senranKaguraPresentMode) {
     return (fast && mode == 1u) ? 0u : mode;
 }
 
+EXPORT(uint32_t, uppersSyncRate) {
+    MemState &mem = emuenv.mem;
+    const uint32_t interval = is_valid_addr_range_size(mem, uppers.interval, sizeof(uint32_t))
+        ? *Ptr<const uint32_t>(uppers.interval).get(mem)
+        : 2u;
+    const int rate = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed);
+    const bool fast = rate > 60;
+    if (fast != uppers.fast.load(std::memory_order_relaxed)) {
+        uppers.fast.store(fast, std::memory_order_relaxed);
+        for (const TogglePatch &patch : uppers.toggles)
+            write_guest_code(mem, patch.at, (fast ? patch.fast : patch.slow).data(), patch.size);
+        LOG_INFO("Uppers: {} fps", fast ? 60 : 30);
+    }
+    if (!fast)
+        return interval;
+    return std::max<uint32_t>(interval, static_cast<uint32_t>(rate / 60));
+}
+
+EXPORT(float, uppersGetSpeed) {
+    float speed = is_valid_addr_range_size(emuenv.mem, uppers.speed, sizeof(float))
+        ? *Ptr<const float>(uppers.speed).get(emuenv.mem)
+        : 1.f;
+    if (uppers.fast.load(std::memory_order_relaxed)) {
+        const Address from = emuenv.kernel.get_thread(thread_id)->cpu->get_lr() & ~1u;
+        if (from != uppers.char_tick_v88_ret)
+            speed *= 0.5f;
+    }
+    return speed;
+}
+
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
@@ -1013,6 +1258,8 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_gravity_rush_frame_rate(emuenv, module);
         find_senran_kagura_frame_rate(emuenv, module);
     }
+    if (std::strcmp(module.module_name, UPPERS) == 0)
+        find_uppers_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank
