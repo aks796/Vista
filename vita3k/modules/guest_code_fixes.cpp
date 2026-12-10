@@ -104,6 +104,18 @@ constexpr GuestCodeFix fixes[] = {
         "01 BA 41 EC 11 1B B2 FF 81 11 B6 FF C0 01 A0 FF 50 0E 70 47", // rev r1,r0; vmov d1,r1,r1; vzip.8 d1,d1; vzip.16 q0,q0; vcvt.f32.u32 q0,q0,#32; bx lr
         "01 BA A0 EE 10 1B B2 FF 81 01 B6 FF 81 01 A0 FF 50 0E 70 47", // rev r1,r0; vdup.32 q0,r1; vzip.8 d0,d1; vzip.16 d0,d1; vcvt.f32.u32 q0,q0,#32; bx lr
     },
+    // This is for Dead Nation. Its trophy thread opens the trophy context and handle, then unconditionally writes
+    // state = 1 before waiting on its semaphore until state == 2. Meanwhile the main thread finishes its boot setup,
+    // writes state = 2 and signals the semaphore, then waits for state == 3. On a faster CPU (or slow SD I/O while
+    // parsing TROPHY.TRP), the main thread writes state = 2 first; the trophy thread then overwrites 2 back to 1,
+    // consumes the semaphore signal, loops back to wait forever, and the loading screen never finishes. Nothing reads
+    // state == 1, so leaving the state untouched avoids clobbering 2 while keeping the semaphore handshake intact.
+    {
+        "Zombie",
+        "trophy thread no longer overwrites the registration request during boot",
+        "01 20 C8 F8 08 00 08 F1 18 05 00 29 ?? D1 28 1C ?? ?? ?? ?? D8 F8 08 00 02 28 98 F8 0C 10 F4 D1", // movs r0,#1; str.w r0,[r8,#8]; add.w r5,r8,#24; cmp r1,#0; bne; adds r0,r5,#0; bl WaitSema; ldr.w r0,[r8,#8]; cmp r0,#2; ldrb.w r1,[r8,#12]; bne
+        "00 BF 00 BF 00 BF", // nop; nop; nop
+    },
 };
 // clang-format on
 
