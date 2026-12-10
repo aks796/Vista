@@ -270,54 +270,84 @@ void DKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
 
     uint32_t upload_size;
     uint32_t row_bytes;
+    uint32_t block_height = 1;
+    uint32_t src_row_bytes;
     if (add_alpha) {
         row_bytes = pixels_per_stride * 4;
+        src_row_bytes = pixels_per_stride * 3;
         upload_size = row_bytes * height;
     } else if (gxm::is_bcn_format(base_format) || (gxm::is_etc_format(base_format) && support_etc)) {
+        block_height = 4;
         upload_size = renderer::texture::get_compressed_size(base_format, pixels_per_stride, height);
         row_bytes = (align(pixels_per_stride, 4) / 4) * get_bytes_per_block(image.format);
+        src_row_bytes = row_bytes;
     } else if (renderer::texture::is_astc_format(base_format)) {
         upload_size = renderer::texture::get_compressed_size(base_format, pixels_per_stride, height);
-        const uint32_t block_width = gxm::get_block_size(base_format).first;
+        const auto [block_width, astc_block_height] = gxm::get_block_size(base_format);
+        block_height = astc_block_height;
         row_bytes = ((pixels_per_stride + block_width - 1) / block_width) * get_bytes_per_block(image.format);
+        src_row_bytes = row_bytes;
     } else {
         const uint32_t bytes_per_pixel = (gxm::bits_per_pixel(base_format) + 7) >> 3;
         row_bytes = pixels_per_stride * bytes_per_pixel;
+        src_row_bytes = row_bytes;
         upload_size = row_bytes * height;
     }
     if (upload_size == 0)
         return;
 
-    DkGpuAddr address;
-    uint8_t *const destination = state.rings[RING_STAGING].allocate(upload_size, address);
-    if (!destination) {
-        LOG_ERROR("No staging memory for a texture of {} bytes", upload_size);
-        return;
-    }
-
-    if (add_alpha) {
-        const uint8_t *src = static_cast<const uint8_t *>(pixels);
-        uint8_t *dst = destination;
-        for (uint32_t i = 0; i < pixels_per_stride * height; i++) {
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
-            dst[3] = 255;
-            src += 3;
-            dst += 4;
-        }
-    } else {
-        memcpy(destination, pixels, upload_size);
-    }
-
     DkImageView view = image.view();
     view.mipLevelOffset = static_cast<uint8_t>(mip_index);
     view.mipLevelCount = 1;
-    const DkCopyBuf source{ address, row_bytes, 0 };
-    const DkImageRect rect{ 0, 0, static_cast<uint32_t>(face), width, height, 1 };
-    // before the draws of the scene
-    state.pre_copy_barrier(true);
-    dkCmdBufCopyBufferToImage(state.pre_cmd, &source, &view, &rect, 0);
+
+    const auto upload_strip = [&](uint32_t y, uint32_t strip_h, const uint8_t *src_pixels, uint32_t strip_bytes) {
+        DkGpuAddr address;
+        uint8_t *const destination = state.rings[RING_STAGING].allocate(strip_bytes, address);
+        if (!destination) {
+            LOG_ERROR("No staging memory for a texture of {} bytes", strip_bytes);
+            return false;
+        }
+        if (add_alpha) {
+            const uint8_t *src = src_pixels;
+            uint8_t *dst = destination;
+            for (uint32_t i = 0; i < pixels_per_stride * strip_h; i++) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+                src += 3;
+                dst += 4;
+            }
+        } else {
+            memcpy(destination, src_pixels, strip_bytes);
+        }
+        const DkCopyBuf source{ address, row_bytes, 0 };
+        const DkImageRect rect{ 0, y, static_cast<uint32_t>(face), width, strip_h, 1 };
+        // before the draws of the scene
+        state.pre_copy_barrier(true);
+        dkCmdBufCopyBufferToImage(state.pre_cmd, &source, &view, &rect, 0);
+        return true;
+    };
+
+    const uint32_t max_chunk = state.rings[RING_STAGING].size() / 2;
+    if (upload_size <= max_chunk) {
+        upload_strip(0, height, static_cast<const uint8_t *>(pixels), upload_size);
+        return;
+    }
+
+    // Flush pending draws before streaming large textures in chunks across RING_STAGING.
+    state.queue_commands();
+    const uint32_t block_rows_per_chunk = std::max<uint32_t>(1, max_chunk / row_bytes);
+    const uint32_t rows_per_chunk = block_rows_per_chunk * block_height;
+    const uint8_t *const src_base = static_cast<const uint8_t *>(pixels);
+    for (uint32_t y = 0; y < height; y += rows_per_chunk) {
+        const uint32_t strip_h = std::min(rows_per_chunk, height - y);
+        const uint32_t strip_block_rows = (strip_h + block_height - 1) / block_height;
+        const uint32_t strip_bytes = strip_block_rows * row_bytes;
+        const uint8_t *const strip_src = src_base + static_cast<size_t>(y / block_height) * src_row_bytes;
+        if (!upload_strip(y, strip_h, strip_src, strip_bytes))
+            return;
+    }
 }
 
 void DKTextureCache::upload_done() {

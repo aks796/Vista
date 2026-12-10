@@ -172,7 +172,7 @@ DkFence DKState::submit() {
 
     submission.pending = true;
     for (size_t i = 0; i < rings.size(); i++)
-        submission.ring_heads[i] = draw_data_held ? held_ring_heads[i] : rings[i].get_head();
+        submission.ring_heads[i] = (draw_data_held && i != RING_STAGING) ? held_ring_heads[i] : rings[i].get_head();
     const DkFence fence = submission.fence;
 
     submission_head++;

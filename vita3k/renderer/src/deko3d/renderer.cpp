@@ -117,7 +117,8 @@ bool DKState::create(const Config &config) {
             if (!queue_usable())
                 return false;
             // everything submitted is done: submit the list being recorded, if that frees something
-            const uint64_t released = draw_data_held ? held_ring_heads[i] : rings[i].get_head();
+            // RING_STAGING transfers are immediately recorded on pre_cmd and never deferred to prepare_draw.
+            const uint64_t released = (draw_data_held && i != RING_STAGING) ? held_ring_heads[i] : rings[i].get_head();
             if (released <= rings[i].get_tail())
                 return false;
             submit();
