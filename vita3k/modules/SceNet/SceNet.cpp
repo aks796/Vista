@@ -148,6 +148,7 @@ EXPORT(int, sceNetAccept, int sid, SceNetSockaddr *addr, unsigned int *addrlen) 
     if (!newsock)
         RET_NET_ERRNO(err);
 
+    const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
     auto id = ++emuenv.net.next_id;
     emuenv.net.socks.emplace(id, newsock);
     return id;
@@ -651,6 +652,7 @@ EXPORT(int, sceNetSocket, const char *name, int domain, SceNetSocketType type, S
 
     SocketPtr sock = isP2P ? std::make_shared<P2PSocket>(domain, type, protocol) : std::make_shared<PosixSocket>(domain, type, protocol);
 
+    const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
     auto id = ++emuenv.net.next_id;
     emuenv.net.socks.emplace(id, sock);
     return id;
@@ -666,14 +668,16 @@ EXPORT(int, sceNetSocketAbort, int sid, int flags) {
 }
 
 int close_net_socket(EmuEnvState &emuenv, int sid) {
-    std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-    const auto sock = util::find(sid, emuenv.net.socks);
-    if (!sock)
-        return SCE_NET_ERROR_EBADF;
-    const int result = sock->close();
-    if (result >= 0)
-        emuenv.net.socks.erase(sid);
-    return result;
+    SocketPtr sock;
+    {
+        std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        auto it = emuenv.net.socks.find(sid);
+        if (it == emuenv.net.socks.end())
+            return SCE_NET_ERROR_EBADF;
+        sock = std::move(it->second);
+        emuenv.net.socks.erase(it);
+    }
+    return sock->close();
 }
 
 EXPORT(int, sceNetSocketClose, int sid) {
