@@ -120,7 +120,7 @@ private:
     bool ensure_ngs_pool_locked();
     void apply_ngs_voice_params_locked(NgsVoiceSlot &slot, const ngs::HwVoiceParams &params);
     int alloc_voice_locked(int channels, bool for_ngs);
-    void free_voice_locked(int voice_id);
+    void free_voice_locked(int voice_id, bool was_draining = false);
     void drop_ngs_slot_locked(NgsVoiceSlot &slot);
     bool reclaim_oldest_draining_locked();
     bool has_ready_draining_ngs_locked() const;
@@ -135,7 +135,8 @@ private:
     std::vector<uint8_t> voice_used;
     std::vector<int> voice_channels;
     int used_channels = 0;
-    std::atomic<int> used_channels_atomic{ 0 };
+    int active_channels = 0;
+    std::atomic<int> active_channels_atomic{ 0 };
 
     // Guarded by driver_mutex.
     std::vector<uint8_t> voice_started;
@@ -147,9 +148,9 @@ private:
     int ngs_mempool_id = -1;
     std::unique_ptr<NgsVoiceSlot[]> ngs_slots;
     uint64_t next_drain_seq = 0;
-    std::atomic<int> allocated_slots{ 0 };
+    int active_slots = 0;
+    std::atomic<int> active_slots_atomic{ 0 };
     std::atomic<uint32_t> draining_count{ 0 };
-    std::atomic<int> draining_channels{ 0 };
     std::atomic<bool> ngs_pool_failed{ false };
 };
 

@@ -246,12 +246,13 @@ bool SwitchAudioAdapter::init() {
     voice_started.assign(SWITCH_NUM_VOICES, 0);
     voice_individually_paused.assign(SWITCH_NUM_VOICES, 0);
     used_channels = 0;
-    used_channels_atomic.store(0, std::memory_order_relaxed);
+    active_channels = 0;
+    active_channels_atomic.store(0, std::memory_order_relaxed);
     system_paused = false;
     ngs_slots = std::make_unique<NgsVoiceSlot[]>(NGS_MAX_SLOTS);
-    allocated_slots.store(0, std::memory_order_relaxed);
+    active_slots = 0;
+    active_slots_atomic.store(0, std::memory_order_relaxed);
     draining_count.store(0, std::memory_order_relaxed);
-    draining_channels.store(0, std::memory_order_relaxed);
     ngs_pool_failed.store(false, std::memory_order_relaxed);
     initialized = true;
     running = true;
@@ -297,18 +298,23 @@ int SwitchAudioAdapter::alloc_voice_locked(int channels, bool for_ngs) {
             voice_used[i] = 1;
             voice_channels[i] = channels;
             used_channels += channels;
-            used_channels_atomic.store(used_channels, std::memory_order_relaxed);
+            active_channels += channels;
+            active_channels_atomic.store(active_channels, std::memory_order_relaxed);
             return i;
         }
     }
     return -1;
 }
 
-void SwitchAudioAdapter::free_voice_locked(int voice_id) {
+void SwitchAudioAdapter::free_voice_locked(int voice_id, bool was_draining) {
     if (voice_id < 0 || voice_id >= static_cast<int>(voice_used.size()) || !voice_used[voice_id])
         return;
-    used_channels = std::max(0, used_channels - voice_channels[voice_id]);
-    used_channels_atomic.store(used_channels, std::memory_order_relaxed);
+    const int ch = voice_channels[voice_id];
+    used_channels = std::max(0, used_channels - ch);
+    if (!was_draining) {
+        active_channels = std::max(0, active_channels - ch);
+        active_channels_atomic.store(active_channels, std::memory_order_relaxed);
+    }
     voice_used[voice_id] = 0;
     voice_channels[voice_id] = 0;
 }
@@ -338,14 +344,11 @@ bool SwitchAudioAdapter::available() const {
 bool SwitchAudioAdapter::has_capacity(int channels) const {
     if (!available() || !ngs_slots || ngs_pool_failed.load(std::memory_order_relaxed) || channels < 1 || channels > 2)
         return false;
-    // Allow acquiring when free (or reclaimable draining) slots and channels can satisfy the request.
-    const int active_slots = allocated_slots.load(std::memory_order_relaxed)
-        - static_cast<int>(draining_count.load(std::memory_order_relaxed));
-    if (active_slots >= NGS_MAX_SLOTS)
+    // Allow acquiring when active (non-draining) slots and channels leave room for this request.
+    if (active_slots_atomic.load(std::memory_order_relaxed) >= NGS_MAX_SLOTS)
         return false;
-    const int active_channels = used_channels_atomic.load(std::memory_order_relaxed)
-        - draining_channels.load(std::memory_order_relaxed);
-    return active_channels + channels <= SWITCH_NUM_VOICES - SWITCH_PORT_RESERVED_CHANNELS;
+    return active_channels_atomic.load(std::memory_order_relaxed) + channels
+        <= SWITCH_NUM_VOICES - SWITCH_PORT_RESERVED_CHANNELS;
 }
 
 bool SwitchAudioAdapter::ensure_ngs_pool_locked() {
@@ -443,7 +446,7 @@ void SwitchAudioAdapter::drop_ngs_slot_locked(NgsVoiceSlot &slot) {
         audrvVoiceDrop(&driver, slot.voice_id);
         voice_started[slot.voice_id] = 0;
         voice_individually_paused[slot.voice_id] = 0;
-        free_voice_locked(slot.voice_id);
+        free_voice_locked(slot.voice_id, was_draining);
     }
     slot.allocated = false;
     slot.draining = false;
@@ -454,10 +457,11 @@ void SwitchAudioAdapter::drop_ngs_slot_locked(NgsVoiceSlot &slot) {
     slot.next_wb = 0;
     for (AudioDriverWaveBuf &wb : slot.wavebufs)
         wb.state = AudioDriverWaveBufState_Free;
-    allocated_slots.fetch_sub(1, std::memory_order_relaxed);
     if (was_draining) {
         draining_count.fetch_sub(1, std::memory_order_relaxed);
-        draining_channels.fetch_sub(slot.channels, std::memory_order_relaxed);
+    } else {
+        active_slots = std::max(0, active_slots - 1);
+        active_slots_atomic.store(active_slots, std::memory_order_relaxed);
     }
 }
 
@@ -538,10 +542,8 @@ ngs::HwVoiceHandle SwitchAudioAdapter::acquire_voice(int channels, int sample_ra
         return ngs::INVALID_HW_VOICE;
 
     // Do not reclaim draining voices if even reclaiming all of them cannot fit this request.
-    const int active_slots = allocated_slots.load(std::memory_order_relaxed)
-        - static_cast<int>(draining_count.load(std::memory_order_relaxed));
-    const int active_channels = used_channels - draining_channels.load(std::memory_order_relaxed);
-    if (active_slots >= NGS_MAX_SLOTS || active_channels + channels > SWITCH_NUM_VOICES - SWITCH_PORT_RESERVED_CHANNELS)
+    if (active_slots >= NGS_MAX_SLOTS
+        || active_channels + channels > SWITCH_NUM_VOICES - SWITCH_PORT_RESERVED_CHANNELS)
         return ngs::INVALID_HW_VOICE;
 
     auto find_free_slot = [&]() -> int {
@@ -578,7 +580,8 @@ ngs::HwVoiceHandle SwitchAudioAdapter::acquire_voice(int channels, int sample_ra
 
     NgsVoiceSlot &slot = ngs_slots[slot_idx];
     slot.allocated = true;
-    allocated_slots.fetch_add(1, std::memory_order_relaxed);
+    active_slots++;
+    active_slots_atomic.store(active_slots, std::memory_order_relaxed);
     slot.draining = false;
     slot.started = false;
     slot.individually_paused = false;
@@ -741,8 +744,11 @@ void SwitchAudioAdapter::release_voice(ngs::HwVoiceHandle handle, bool drain) {
         if (has_pending) {
             slot.draining = true;
             slot.drain_seq = ++next_drain_seq;
+            active_slots = std::max(0, active_slots - 1);
+            active_slots_atomic.store(active_slots, std::memory_order_relaxed);
+            active_channels = std::max(0, active_channels - slot.channels);
+            active_channels_atomic.store(active_channels, std::memory_order_relaxed);
             draining_count.fetch_add(1, std::memory_order_relaxed);
-            draining_channels.fetch_add(slot.channels, std::memory_order_relaxed);
             return;
         }
     }
