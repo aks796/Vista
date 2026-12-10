@@ -19,6 +19,7 @@
 
 #include <renderer/deko3d/state.h>
 
+#include <renderer/functions.h>
 #include <renderer/texture/guest_surface.h>
 
 #include <gxm/functions.h>
@@ -344,6 +345,10 @@ void DKSurfaceCache::cleanup() {
         info.stencil_slot = BLANK_IMAGE_SLOT;
         free_image(info.texture);
     }
+
+    for (auto &cube : cube_surfaces)
+        free_image(cube.texture);
+    cube_surfaces.clear();
 
     color_address_lookup.clear();
     phase_view_surfaces.clear();
@@ -1004,6 +1009,201 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
     }
 
     return cast_lookup(*casted);
+}
+
+std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_cube_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format) {
+    const Address base_address = texture.data_addr << 2;
+    const uint32_t face_stride = renderer::texture::cube_face_stride(texture);
+    if (!base_address || face_stride == 0)
+        return std::nullopt;
+
+    const uint32_t original_width = gxm::get_width(texture);
+    const uint32_t original_height = gxm::get_height(texture);
+    if (original_width == 0 || original_width != original_height)
+        return std::nullopt;
+
+    DKContext *context = static_cast<DKContext *>(state.context);
+    const uint64_t scene_timestamp = context->scene_timestamp;
+
+    // Fast path: static cubemaps have no face in color_address_lookup and return immediately.
+    std::array<ColorSurfaceCacheInfo *, 6> faces{};
+    ColorSurfaceCacheInfo *ref = nullptr;
+    for (uint32_t f = 0; f < 6; f++) {
+        const auto it = color_address_lookup.find(base_address + f * face_stride);
+        if (it == color_address_lookup.end())
+            continue;
+        ColorSurfaceCacheInfo &info = *it->second;
+        if (state.mem)
+            update_guest_content(*state.mem, info);
+        if (info.synced_hash_valid && !info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
+            info.hash_checked_scene = scene_timestamp;
+            if (hash_synced_surface(*state.mem, info) != info.synced_hash)
+                info.dirty = true;
+        }
+        if (info.dirty)
+            continue;
+        if (info.format != base_format || info.original_width != original_width || info.original_height != original_height)
+            continue;
+        if (!ref)
+            ref = &info;
+        else if (info.width != ref->width || info.height != ref->height || info.texture.format != ref->texture.format || info.swizzle != ref->swizzle)
+            continue;
+        faces[f] = &info;
+    }
+    if (!ref)
+        return std::nullopt;
+
+    for (ColorSurfaceCacheInfo *face : faces) {
+        if (face)
+            color_surface_queue.set_as_mru(face);
+    }
+
+    const Swizzle requested_swizzle = texture::translate_swizzle(gxm::get_format(texture));
+    const Swizzle resulting_swizzle = color_to_texture_swizzle(ref->swizzle, requested_swizzle);
+    const DkImageFormat storage_format = ref->texture.format;
+    DkImageFormat sampled_format = storage_format;
+    if (is_rgba8(storage_format))
+        sampled_format = texture.gamma_mode ? DkImageFormat_RGBA8_Unorm_sRGB : DkImageFormat_RGBA8_Unorm;
+
+    CubeSurfaceCacheInfo *cube = nullptr;
+    for (CubeSurfaceCacheInfo &entry : cube_surfaces) {
+        if (entry.texture && entry.base_address == base_address
+            && entry.original_width == original_width && entry.original_height == original_height
+            && entry.texture.width == ref->width && entry.texture.height == ref->height
+            && entry.storage_format == storage_format && entry.sampled_format == sampled_format
+            && entry.swizzle == resulting_swizzle) {
+            cube = &entry;
+            break;
+        }
+    }
+
+    if (!cube) {
+        if (cube_surfaces.size() >= max_cube_surfaces) {
+            auto victim = std::min_element(cube_surfaces.begin(), cube_surfaces.end(),
+                [](const CubeSurfaceCacheInfo &a, const CubeSurfaceCacheInfo &b) { return a.last_used_scene < b.last_used_scene; });
+            state.destroy_image(victim->texture);
+            *victim = {};
+            cube = &(*victim);
+        } else {
+            cube_surfaces.emplace_back();
+            cube = &cube_surfaces.back();
+        }
+
+        if (!state.create_image(cube->texture, storage_format, ref->width, ref->height, 0, 1, true))
+            return std::nullopt;
+
+        DkImageView view = cube->texture.view();
+        view.format = sampled_format;
+        std::copy(resulting_swizzle.begin(), resulting_swizzle.end(), view.swizzle);
+        cube->texture.slot = state.allocate_image_slot(view);
+        if (cube->texture.slot == BLANK_IMAGE_SLOT) {
+            state.destroy_image(cube->texture);
+            return std::nullopt;
+        }
+        cube->base_address = base_address;
+        cube->original_width = original_width;
+        cube->original_height = original_height;
+        cube->storage_format = storage_format;
+        cube->sampled_format = sampled_format;
+        cube->swizzle = resulting_swizzle;
+    }
+
+    cube->last_used_scene = scene_timestamp;
+
+    const DkCmdBuf cmd = state.pre_cmd;
+    const DkImageView dst_view = cube->texture.view();
+    const uint32_t cube_w = cube->texture.width;
+    const uint32_t cube_h = cube->texture.height;
+
+    for (uint32_t f = 0; f < 6; f++) {
+        ColorSurfaceCacheInfo *const face = faces[f];
+        if (face) {
+            if (cube->face_surface[f] == face && cube->face_generation[f] == face->generation && cube->face_written_scene[f] == face->written_scene)
+                continue;
+            const DkImageView src_view = face->texture.view();
+            const DkImageRect src_rect{ 0, 0, 0, cube_w, cube_h, 1 };
+            const DkImageRect dst_rect{ 0, 0, f, cube_w, cube_h, 1 };
+            state.pre_copy_barrier();
+            dkCmdBufCopyImage(cmd, &src_view, &src_rect, &dst_view, &dst_rect, 0);
+            cube->face_surface[f] = face;
+            cube->face_generation[f] = face->generation;
+            cube->face_written_scene[f] = face->written_scene;
+            cube->static_loaded[f] = false;
+        } else if (!cube->static_loaded[f] || cube->face_surface[f] != nullptr) {
+            const Address face_addr = base_address + f * face_stride;
+            const uint32_t layout_w = next_power_of_two(original_width);
+            const uint32_t layout_h = next_power_of_two(original_height);
+            const uint32_t bpp = gxm::bits_per_pixel(base_format);
+            const uint32_t src_bytes = (layout_w * layout_h * bpp) / 8;
+            const uint32_t texel_bytes = get_bytes_per_block(storage_format);
+            bool uploaded = false;
+
+            if (state.mem && base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 && texel_bytes == 4
+                && is_valid_addr_range_size(*state.mem, face_addr, src_bytes)) {
+                std::vector<uint8_t> linear(size_t(layout_w) * layout_h * 4);
+                renderer::texture::swizzled_texture_to_linear_texture(linear.data(), Ptr<const uint8_t>(face_addr).get(*state.mem),
+                    static_cast<uint16_t>(layout_w), static_cast<uint16_t>(layout_h), 32);
+                const uint32_t row_bytes = original_width * 4;
+                const uint32_t upload_bytes = row_bytes * original_height;
+                DkGpuAddr staging_addr;
+                if (upload_bytes <= state.rings[RING_STAGING].size() / 2) {
+                    if (uint8_t *const staging = state.rings[RING_STAGING].allocate(upload_bytes, staging_addr)) {
+                        const auto order = memory_order(ref->swizzle);
+                        for (uint32_t y = 0; y < original_height; y++) {
+                            renderer::texture::copy_rgba8_to_shader_order(
+                                staging + size_t(y) * row_bytes, linear.data() + size_t(y) * layout_w * 4, original_width, order);
+                        }
+                        const DkCopyBuf copy_src{ staging_addr, row_bytes, 0 };
+                        if (cube_w == original_width && cube_h == original_height) {
+                            const DkImageRect dst_rect{ 0, 0, f, original_width, original_height, 1 };
+                            state.pre_copy_barrier(true);
+                            dkCmdBufCopyBufferToImage(cmd, &copy_src, &dst_view, &dst_rect, 0);
+                            uploaded = true;
+                        } else if (can_blit(storage_format)) {
+                            Image native, scaled;
+                            if (state.create_image(native, storage_format, original_width, original_height, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)
+                                && state.create_image(scaled, storage_format, cube_w, cube_h, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
+                                const DkImageView native_view = native.view();
+                                const DkImageView scaled_view = scaled.view();
+                                const DkImageRect native_rect{ 0, 0, 0, original_width, original_height, 1 };
+                                const DkImageRect scaled_rect{ 0, 0, 0, cube_w, cube_h, 1 };
+                                const DkImageRect dst_rect{ 0, 0, f, cube_w, cube_h, 1 };
+                                state.pre_copy_barrier(true);
+                                dkCmdBufCopyBufferToImage(cmd, &copy_src, &native_view, &native_rect, 0);
+                                state.pre_blit_barrier();
+                                dkCmdBufBlitImage(cmd, &native_view, &native_rect, &scaled_view, &scaled_rect, DkBlitFlag_FilterLinear, 0);
+                                state.pre_copy_barrier();
+                                dkCmdBufCopyImage(cmd, &scaled_view, &scaled_rect, &dst_view, &dst_rect, 0);
+                                uploaded = true;
+                            }
+                            state.destroy_image(scaled);
+                            state.destroy_image(native);
+                        }
+                    }
+                }
+            }
+            if (!uploaded && texel_bytes > 0) {
+                const uint32_t row_bytes = cube_w * texel_bytes;
+                const uint32_t zero_bytes = row_bytes * cube_h;
+                DkGpuAddr staging_addr;
+                if (zero_bytes <= state.rings[RING_STAGING].size() / 2) {
+                    if (uint8_t *const staging = state.rings[RING_STAGING].allocate(zero_bytes, staging_addr)) {
+                        memset(staging, 0, zero_bytes);
+                        const DkCopyBuf copy_src{ staging_addr, row_bytes, 0 };
+                        const DkImageRect dst_rect{ 0, 0, f, cube_w, cube_h, 1 };
+                        state.pre_copy_barrier(true);
+                        dkCmdBufCopyBufferToImage(cmd, &copy_src, &dst_view, &dst_rect, 0);
+                    }
+                }
+            }
+            cube->face_surface[f] = nullptr;
+            cube->face_generation[f] = 0;
+            cube->face_written_scene[f] = 0;
+            cube->static_loaded[f] = true;
+        }
+    }
+
+    return TextureLookupResult{ cube->texture.slot, sampled_format };
 }
 
 // Tiled depth-stencil allocations include the full final 32-row tile.

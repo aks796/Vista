@@ -363,6 +363,45 @@ uint32_t texture_source_size(const SceGxmTexture &texture) {
 
     return size;
 }
+
+uint32_t cube_face_stride(const SceGxmTexture &texture) {
+    const auto texture_type = texture.texture_type();
+    if (texture_type != SCE_GXM_TEXTURE_CUBE && texture_type != SCE_GXM_TEXTURE_CUBE_ARBITRARY)
+        return 0;
+
+    const uint32_t width = gxm::get_width(texture);
+    const uint32_t height = gxm::get_height(texture);
+    const uint32_t total_mip = get_upload_mip(texture.true_mip_count(), width, height);
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(gxm::get_format(texture));
+    const uint32_t bpp = gxm::bits_per_pixel(base_format);
+
+    uint32_t face_align_bytes = 4;
+    if (texture.mip_count != 0xF) {
+        const bool twok_align_cond1 = width >= 32 && height >= 32 && (bpp <= 8 || gxm::is_block_compressed_format(base_format));
+        const bool twok_align_cond2 = width >= 16 && height >= 16 && (bpp == 16 || bpp == 32);
+        const bool twok_align_cond3 = width >= 8 && height >= 8 && bpp == 64;
+        if (twok_align_cond1 || twok_align_cond2 || twok_align_cond3)
+            face_align_bytes = 2048;
+    }
+
+    const uint32_t layout_width = next_power_of_two(width);
+    const uint32_t layout_height = next_power_of_two(height);
+    const auto [block_width, block_height] = gxm::get_block_size(base_format);
+    const uint32_t block_size = (block_width * block_height * bpp) / 8;
+    const uint32_t block_shift = std::bit_width(block_width * block_height) - 1;
+    const bool all_mips = texture.mip_count != 0xF;
+
+    uint32_t size = 0;
+    uint32_t mip_width = layout_width;
+    uint32_t mip_height = layout_height;
+    for (uint32_t mip = 0; mip_width > 0 && mip_height > 0 && (mip < total_mip || all_mips); mip++) {
+        const uint32_t nb_pixels = align(mip_width, block_width) * align(mip_height, block_height);
+        size += (nb_pixels >> block_shift) * block_size;
+        mip_width /= 2;
+        mip_height /= 2;
+    }
+    return align(size, face_align_bytes);
+}
 } // namespace texture
 
 using namespace texture;

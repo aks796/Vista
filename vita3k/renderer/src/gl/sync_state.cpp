@@ -384,7 +384,11 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         std::uint16_t width = static_cast<std::uint16_t>(gxm::get_width(texture));
         std::uint16_t height = static_cast<std::uint16_t>(gxm::get_height(texture));
 
-        if (renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
+        // Surface-cache textures are GL_TEXTURE_2D and cannot be bound to cube samplers.
+        const bool texture_is_cube = texture.texture_type() == SCE_GXM_TEXTURE_CUBE
+            || texture.texture_type() == SCE_GXM_TEXTURE_CUBE_ARBITRARY;
+
+        if (!texture_is_cube && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
             std::uint32_t stride_in_pixels = width;
 
             switch (texture.texture_type()) {
@@ -415,7 +419,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         }
 
         // Try to retrieve S24D8 texture
-        if (!texture_as_surface) {
+        if (!texture_as_surface && !texture_is_cube) {
             SceGxmDepthStencilSurface lookup_temp;
             lookup_temp.depth_data = data_addr;
             lookup_temp.stencil_data.reset();

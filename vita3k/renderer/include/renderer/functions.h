@@ -287,6 +287,8 @@ uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uin
 bool has_uploaded_mipmaps(const SceGxmTexture &texture);
 // get the size of the guest memory read when uploading every mip of every face
 uint32_t texture_source_size(const SceGxmTexture &texture);
+// get the byte stride between consecutive faces of a cubemap texture
+uint32_t cube_face_stride(const SceGxmTexture &texture);
 
 uint32_t decode_morton2_x(uint32_t code);
 uint32_t decode_morton2_y(uint32_t code);

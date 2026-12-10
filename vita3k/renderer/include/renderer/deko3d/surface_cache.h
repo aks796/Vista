@@ -189,6 +189,22 @@ struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
     std::vector<DepthSurfaceView> read_surfaces;
 };
 
+// a cubemap assembled from rendered color surfaces (and static guest faces where unrendered)
+struct CubeSurfaceCacheInfo {
+    Image texture;
+    Address base_address = 0;
+    uint32_t original_width = 0;
+    uint32_t original_height = 0;
+    DkImageFormat storage_format = DkImageFormat_None;
+    DkImageFormat sampled_format = DkImageFormat_None;
+    Swizzle swizzle = rgba_mapping;
+    uint64_t last_used_scene = 0;
+    std::array<ColorSurfaceCacheInfo *, 6> face_surface{};
+    std::array<uint32_t, 6> face_generation{};
+    std::array<uint64_t, 6> face_written_scene{};
+    std::array<bool, 6> static_loaded{};
+};
+
 // result when looking in the surface cache for a texture
 struct TextureLookupResult {
     uint32_t slot;
@@ -219,6 +235,9 @@ private:
 
     // only have 64 color surfaces and 64 depth surfaces allocated at most at a given time
     static constexpr uint32_t max_surfaces_allowed = 64;
+    static constexpr uint32_t max_cube_surfaces = 8;
+
+    std::vector<CubeSurfaceCacheInfo> cube_surfaces;
 
     // surfaces whose second word is read, as they are often made again
     std::map<Address, SceGxmColorBaseFormat> phase_view_surfaces;
@@ -281,6 +300,7 @@ public:
 
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
     std::optional<TextureLookupResult> retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only, bool allow_raw_bits = false);
+    std::optional<TextureLookupResult> retrieve_color_surface_as_cube_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
     bool begin_ds_scene_depth_check(const SceGxmDepthStencilSurface &depth_stencil, bool this_scene_stores, Address scene_color_addr);

@@ -21,6 +21,7 @@
 #include <bit>
 #include <cmath>
 
+#include <renderer/functions.h>
 #include <renderer/texture/guest_surface.h>
 #include <renderer/texture/packed.h>
 #include <renderer/texture/readback.h>
@@ -561,6 +562,10 @@ void VKSurfaceCache::cleanup() {
 
         info.texture.destroy();
     }
+
+    for (auto &cube : cube_surfaces)
+        cube.texture.destroy();
+    cube_surfaces.clear();
 
     color_address_lookup.clear();
     depth_address_lookup.clear();
@@ -1599,6 +1604,265 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             result.layout = vkutil::ImageLayout::ColorAttachmentReadWrite;
         return result;
     }
+}
+
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_cube_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format) {
+    const Address base_address = texture.data_addr << 2;
+    const uint32_t face_stride = renderer::texture::cube_face_stride(texture);
+    if (!base_address || face_stride == 0)
+        return std::nullopt;
+
+    const uint32_t original_width = gxm::get_width(texture);
+    const uint32_t original_height = gxm::get_height(texture);
+    if (original_width == 0 || original_width != original_height)
+        return std::nullopt;
+
+    VKContext *context = reinterpret_cast<VKContext *>(state.context);
+    const uint64_t scene_timestamp = context->scene_timestamp;
+
+    // Fast path: static cubemaps have no face in color_address_lookup and return immediately.
+    std::array<ColorSurfaceCacheInfo *, 6> faces{};
+    ColorSurfaceCacheInfo *ref = nullptr;
+    for (uint32_t f = 0; f < 6; f++) {
+        const auto it = color_address_lookup.find(base_address + f * face_stride);
+        if (it == color_address_lookup.end())
+            continue;
+        ColorSurfaceCacheInfo &info = *it->second;
+#ifdef __SWITCH__
+        if (info.synced_hash_valid && !*info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
+            info.hash_checked_scene = scene_timestamp;
+            if (hash_synced_surface(*state.mem, info) != info.synced_hash)
+                *info.dirty = true;
+        }
+#endif
+        if (*info.dirty)
+            continue;
+        if (info.format != base_format || info.original_width != original_width || info.original_height != original_height)
+            continue;
+        if (!ref)
+            ref = &info;
+        else if (info.width != ref->width || info.height != ref->height || info.texture.format != ref->texture.format || info.swizzle != ref->swizzle)
+            continue;
+        faces[f] = &info;
+    }
+    if (!ref)
+        return std::nullopt;
+
+    for (ColorSurfaceCacheInfo *face : faces) {
+        if (face)
+            color_surface_queue.set_as_mru(face);
+    }
+
+    const vk::ComponentMapping requested_swizzle = texture::translate_swizzle(gxm::get_format(texture));
+    const vk::ComponentMapping resulting_swizzle = vkutil::color_to_texture_swizzle(ref->swizzle, requested_swizzle);
+    const vk::Format storage_format = ref->texture.format;
+    vk::Format sampled_format = storage_format;
+    const bool storage_is_rgba8 = storage_format == vk::Format::eR8G8B8A8Unorm || storage_format == vk::Format::eR8G8B8A8Srgb;
+    if (storage_is_rgba8)
+        sampled_format = texture.gamma_mode ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
+
+    CubeSurfaceCacheInfo *cube = nullptr;
+    for (CubeSurfaceCacheInfo &entry : cube_surfaces) {
+        if (entry.texture.image && entry.base_address == base_address
+            && entry.original_width == original_width && entry.original_height == original_height
+            && entry.texture.width == ref->width && entry.texture.height == ref->height
+            && entry.storage_format == storage_format && entry.sampled_format == sampled_format
+            && entry.swizzle == resulting_swizzle) {
+            cube = &entry;
+            break;
+        }
+    }
+
+    vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
+    if (!cube) {
+        if (cube_surfaces.size() >= max_cube_surfaces) {
+            auto victim = std::min_element(cube_surfaces.begin(), cube_surfaces.end(),
+                [](const CubeSurfaceCacheInfo &a, const CubeSurfaceCacheInfo &b) { return a.last_used_scene < b.last_used_scene; });
+            destroy_queue.add_image(victim->texture);
+            *victim = CubeSurfaceCacheInfo{};
+            cube = &(*victim);
+        } else {
+            cube_surfaces.emplace_back();
+            cube = &cube_surfaces.back();
+        }
+
+        const bool need_mutable = sampled_format != storage_format;
+        const void *cube_pNext = nullptr;
+        if (need_mutable && support_image_format_specifier) {
+            static const vk::Format cube_view_formats[] = { vk::Format::eR8G8B8A8Unorm, vk::Format::eR8G8B8A8Srgb };
+            static const vk::ImageFormatListCreateInfoKHR cube_info_formats{
+                .viewFormatCount = 2,
+                .pViewFormats = cube_view_formats
+            };
+            cube_pNext = &cube_info_formats;
+        }
+
+        vkutil::Image &image = cube->texture;
+        image.width = ref->width;
+        image.height = ref->height;
+        image.format = storage_format;
+        image.layout = vkutil::ImageLayout::Undefined;
+
+        const vk::ImageCreateInfo image_info{
+            .pNext = cube_pNext,
+            .flags = vk::ImageCreateFlagBits::eCubeCompatible | (need_mutable ? vk::ImageCreateFlagBits::eMutableFormat : vk::ImageCreateFlags()),
+            .imageType = vk::ImageType::e2D,
+            .format = storage_format,
+            .extent = vk::Extent3D{ ref->width, ref->height, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 6,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+            .sharingMode = vk::SharingMode::eExclusive,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        };
+        std::tie(image.image, image.allocation) = state.allocator.createImage(image_info, vkutil::vma_auto_alloc);
+#ifdef __SWITCH__
+        vkutil::track_allocation(image.allocation, vkutil::MemoryKind::RenderTarget, storage_format);
+#endif
+        const vk::ImageViewCreateInfo view_info{
+            .image = image.image,
+            .viewType = vk::ImageViewType::eCube,
+            .format = sampled_format,
+            .components = resulting_swizzle,
+            .subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 6 }
+        };
+        image.view = state.device.createImageView(view_info);
+
+        cube->base_address = base_address;
+        cube->original_width = original_width;
+        cube->original_height = original_height;
+        cube->storage_format = storage_format;
+        cube->sampled_format = sampled_format;
+        cube->swizzle = resulting_swizzle;
+    }
+
+    cube->last_used_scene = scene_timestamp;
+
+    std::array<bool, 6> face_dirty{};
+    bool any_dirty = false;
+    for (uint32_t f = 0; f < 6; f++) {
+        ColorSurfaceCacheInfo *const face = faces[f];
+        if (face)
+            face_dirty[f] = cube->face_surface[f] != face || cube->face_generation[f] != face->generation || cube->face_written_scene[f] != face->written_scene;
+        else
+            face_dirty[f] = !cube->static_loaded[f] || cube->face_surface[f] != nullptr;
+        any_dirty |= face_dirty[f];
+    }
+
+    if (!any_dirty)
+        return TextureLookupResult{ cube->texture.view, cube->texture.layout, sampled_format };
+
+    vk::CommandBuffer cmd_buffer = context->prerender_cmd;
+    const vk::ImageSubresourceRange cube_range{ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 6 };
+    if (cube->texture.layout == vkutil::ImageLayout::Undefined)
+        cube->texture.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, cube_range);
+    else
+        cube->texture.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst, cube_range);
+
+    const uint32_t cube_w = cube->texture.width;
+    const uint32_t cube_h = cube->texture.height;
+
+    for (uint32_t f = 0; f < 6; f++) {
+        if (!face_dirty[f])
+            continue;
+
+        ColorSurfaceCacheInfo *const face = faces[f];
+        if (face) {
+            barrier_render_to_transfer_read(cmd_buffer, face->texture.image);
+            const vk::ImageCopy image_copy{
+                .srcSubresource = vkutil::color_subresource_layer,
+                .srcOffset = { 0, 0, 0 },
+                .dstSubresource = { vk::ImageAspectFlagBits::eColor, 0, f, 1 },
+                .dstOffset = { 0, 0, 0 },
+                .extent = { cube_w, cube_h, 1 }
+            };
+            cmd_buffer.copyImage(face->texture.image, vk::ImageLayout::eGeneral, cube->texture.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
+            cube->face_surface[f] = face;
+            cube->face_generation[f] = face->generation;
+            cube->face_written_scene[f] = face->written_scene;
+            cube->static_loaded[f] = false;
+        } else {
+            const Address face_addr = base_address + f * face_stride;
+            const uint32_t layout_w = next_power_of_two(original_width);
+            const uint32_t layout_h = next_power_of_two(original_height);
+            const uint32_t bpp = gxm::bits_per_pixel(base_format);
+            const uint32_t src_bytes = (layout_w * layout_h * bpp) / 8;
+            bool uploaded = false;
+
+            if (state.mem && base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 && storage_is_rgba8
+                && is_valid_addr_range_size(*state.mem, face_addr, src_bytes)) {
+                std::vector<uint8_t> linear(size_t(layout_w) * layout_h * 4);
+                renderer::texture::swizzled_texture_to_linear_texture(linear.data(), Ptr<const uint8_t>(face_addr).get(*state.mem),
+                    static_cast<uint16_t>(layout_w), static_cast<uint16_t>(layout_h), 32);
+
+                using renderer::texture::PackedColorOrder;
+                PackedColorOrder order = PackedColorOrder::ABGR;
+                switch (ref->swizzle.r) {
+                case vk::ComponentSwizzle::eB: order = PackedColorOrder::ARGB; break;
+                case vk::ComponentSwizzle::eA: order = PackedColorOrder::RGBA; break;
+                case vk::ComponentSwizzle::eG: order = PackedColorOrder::BGRA; break;
+                default: break;
+                }
+
+                vkutil::Buffer staging(vk::DeviceSize(original_width) * original_height * sizeof(uint32_t));
+                staging.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+                auto *const dst_bytes = static_cast<uint8_t *>(staging.mapped_data);
+                for (uint32_t y = 0; y < original_height; y++) {
+                    renderer::texture::copy_rgba8_to_shader_order(
+                        dst_bytes + size_t(y) * original_width * 4, linear.data() + size_t(y) * layout_w * 4, original_width, order);
+                }
+                if (!staging.is_host_coherent())
+                    staging.flush(0, staging.size);
+
+                if (cube_w == original_width && cube_h == original_height) {
+                    const vk::BufferImageCopy region{
+                        .imageSubresource = { vk::ImageAspectFlagBits::eColor, 0, f, 1 },
+                        .imageExtent = { original_width, original_height, 1 }
+                    };
+                    cmd_buffer.copyBufferToImage(staging.buffer, cube->texture.image, vk::ImageLayout::eTransferDstOptimal, region);
+                } else {
+                    vkutil::Image native;
+                    native.width = original_width;
+                    native.height = original_height;
+                    native.format = storage_format;
+                    native.init_image(vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc);
+                    native.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
+                    const vk::BufferImageCopy region{
+                        .imageSubresource = vkutil::color_subresource_layer,
+                        .imageExtent = { original_width, original_height, 1 }
+                    };
+                    cmd_buffer.copyBufferToImage(staging.buffer, native.image, vk::ImageLayout::eTransferDstOptimal, region);
+                    native.transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc);
+                    const vk::ImageBlit blit{
+                        .srcSubresource = vkutil::color_subresource_layer,
+                        .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(original_width), static_cast<int32_t>(original_height), 1 } },
+                        .dstSubresource = { vk::ImageAspectFlagBits::eColor, 0, f, 1 },
+                        .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(cube_w), static_cast<int32_t>(cube_h), 1 } }
+                    };
+                    cmd_buffer.blitImage(native.image, vk::ImageLayout::eTransferSrcOptimal, cube->texture.image,
+                        vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+                    destroy_queue.add_image(native);
+                }
+                destroy_queue.add_buffer(staging);
+                uploaded = true;
+            }
+            if (!uploaded) {
+                vk::ClearColorValue clear_color{};
+                clear_color.setUint32({ 0, 0, 0, 0 });
+                const vk::ImageSubresourceRange face_range{ vk::ImageAspectFlagBits::eColor, 0, 1, f, 1 };
+                cmd_buffer.clearColorImage(cube->texture.image, vk::ImageLayout::eTransferDstOptimal, clear_color, face_range);
+            }
+            cube->face_surface[f] = nullptr;
+            cube->face_generation[f] = 0;
+            cube->face_written_scene[f] = 0;
+            cube->static_loaded[f] = true;
+        }
+    }
+
+    cube->texture.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage, cube_range);
+    return TextureLookupResult{ cube->texture.view, cube->texture.layout, sampled_format };
 }
 
 // Tiled depth-stencil allocations include the full final 32-row tile.
