@@ -1608,6 +1608,7 @@ NID(gravityRushSyncRate, 0xC351BFAB)
 NID(gravityRushUiStep, 0xE419C2B3)
 NID(jakFrameTicks, 0xD765AAC8)
 NID(ratchetHideNextTick, 0x795231B8)
+NID(senranKaguraPresentMode, 0x5E7A9C31)
 // PVR_PSP2 begin (switch32/pvr/gen_pvr.py)
 // PowerVR driver ports (PVR_PSP2): answered with Mesa's OpenGL ES and EGL
 // (vita3k/modules/PvrPsp2). libGLESv1_CM and libGLESv2 share their NIDs.

@@ -832,6 +832,45 @@ void find_dead_nation_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo 
         module.module_name, hook, dead_nation.toggles.size());
 }
 
+// Senran Kagura: Estival Versus already scales gameplay, combat, animations and shaders from real frame time
+// (delta_60hz = delta_us * 1e-6 * 60), but caps itself to 30 fps via a process-time busy-wait in Present that
+// reads g_frame_mode (1 -> 60 / (1 + 1) = 30 fps). Its display callback also waits for g_frame_mode + 1 = 2
+// vblanks, which is already 60 fps at a 120 Hz vblank. Returning 0 (60 fps cap) to Present's limiter when
+// active_vblank_rate > 60 unlocks 60 fps at 1x speed while keeping 30 fps when <= 60 Hz.
+struct {
+    Address mode = 0; // global uint32_t frame divider (0 = 60 fps, 1 = 30 fps, 4 = uncapped)
+    bool fast = false;
+} senran_kagura;
+
+void find_senran_kagura_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    senran_kagura = {};
+    MemState &mem = emuenv.mem;
+    const std::vector<Address> sites = find_code(mem, module, parse_bytes(
+        "?? ?? ?? ?? ?? ?? ?? ?? 04 68 04 2C ?? D0 60 1C 00 EE 10 0A 00 20 C4 F2 70 20 08 EE 10 0A "
+        "?? ?? ?? ?? B8 EE C0 0A ?? ?? ?? ?? 04 68 88 EE 00 8A"));
+    if (sites.size() != 1)
+        return;
+    const Address site = sites.front();
+    if (!is_mov(mem, site, 0xF240, 0) || !is_mov(mem, site + 4, 0xF2C0, 0))
+        return;
+    const Address mode = mov_value(mem, site, site + 4);
+    if (!is_valid_addr_range_size(mem, mode, sizeof(uint32_t)))
+        return;
+
+    const Address stub = create_hle_stub(mem, 0x5E7A9C31, "senranKaguraPresentMode");
+    const auto call = branch_code(stub, true);
+    const uint16_t beq_inst = *Ptr<const uint16_t>(site + 12).get(mem);
+    // Replace movw/movt r0,mode; ldr r4,[r0]; cmp r4,#4; beq skip; adds r0,r4,#1
+    // with    call stub (-> r0); cmp r0,#4; beq skip; adds r0,#1
+    const uint16_t patch[] = { call[0], call[1], call[2], call[3], call[4], 0x2804, beq_inst, 0x3001 };
+    if (!stub || !write_guest_code(mem, site, patch, sizeof(patch)))
+        return;
+
+    senran_kagura = { .mode = mode, .fast = false };
+    LOG_INFO("{}: Senran Kagura: Estival Versus 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X})",
+        module.module_name, site);
+}
+
 } // namespace
 
 EXPORT(Address, epicMickeyPhysicsWorld) {
@@ -951,6 +990,18 @@ EXPORT(uint32_t, deadNationSyncRate) {
     return is_valid_addr_range_size(mem, dead_nation.flag, 1) ? *Ptr<const uint8_t>(dead_nation.flag).get(mem) : 0u;
 }
 
+EXPORT(uint32_t, senranKaguraPresentMode) {
+    const uint32_t mode = is_valid_addr_range_size(emuenv.mem, senran_kagura.mode, sizeof(uint32_t))
+        ? *Ptr<const uint32_t>(senran_kagura.mode).get(emuenv.mem)
+        : 1u;
+    const bool fast = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    if (fast != senran_kagura.fast) {
+        senran_kagura.fast = fast;
+        LOG_INFO("Senran Kagura: Estival Versus: {} fps", fast ? 60 : 30);
+    }
+    return (fast && mode == 1u) ? 0u : mode;
+}
+
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
@@ -958,8 +1009,10 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_epic_mickey_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, DEAD_NATION) == 0)
         find_dead_nation_frame_rate(emuenv, module);
-    if (std::strcmp(module.module_name, "eboot") == 0)
+    if (std::strcmp(module.module_name, "eboot") == 0) {
         find_gravity_rush_frame_rate(emuenv, module);
+        find_senran_kagura_frame_rate(emuenv, module);
+    }
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank
