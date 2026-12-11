@@ -381,6 +381,23 @@ unsigned int switch32_atomic_fetch_sub_4(volatile void *ptr, unsigned int value,
     return __atomic_fetch_sub((volatile unsigned int *)ptr, value, __ATOMIC_SEQ_CST);
 }
 
+// libnx32's switch32.ld and deps32's dcr32.ld place PROVIDE_HIDDEN(__exidx_start = .)
+// right after .ARM.extab without ALIGN(4). When .ARM.extab's size is not a
+// multiple of 4, __exidx_start lands 1-3 bytes before the 4-byte-aligned
+// .ARM.exidx section, shifting every unwind entry and breaking C++ exception
+// handling. libgcc's get_eit_entry() calls this weak hook before falling back
+// to __exidx_start directly, so round up to the real .ARM.exidx start here.
+extern const char __exidx_start[] __attribute__((visibility("hidden")));
+extern const char __exidx_end[] __attribute__((visibility("hidden")));
+
+__attribute__((used, visibility("default"))) uintptr_t __gnu_Unwind_Find_exidx(uintptr_t pc, int *pcount) {
+    (void)pc;
+    const uintptr_t start = ((uintptr_t)__exidx_start + 3u) & ~(uintptr_t)3u;
+    const uintptr_t end = (uintptr_t)__exidx_end;
+    *pcount = end > start ? (int)((end - start) / 8u) : 0;
+    return start;
+}
+
 // Thread priorities. libnx's pthread_create (newlib.c) starts every thread at
 // 0x3B, the lowest priority an application may use. That suits background
 // work, but Mesa's GL worker (glthread), which does the actual driver work
