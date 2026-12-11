@@ -540,9 +540,11 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
         }
     if (needs_high_accuracy(app_path))
         cc.high_accuracy = true;
-    // Borderlands 2 (US, EU) only works signed out of PSN and with its connection
-    // checks offline.
-    if (title_id == "PCSE00383" || title_id == "PCSF00570") {
+    // Borderlands 2 (US, EU) and Minecraft (EU, US, JP) only work signed out of
+    // PSN and with their connection checks offline (otherwise Minecraft stalls
+    // on "Finalising..." waiting for PSN matchmaking when creating a world).
+    if (title_id == "PCSE00383" || title_id == "PCSF00570"
+        || title_id == "PCSB00560" || title_id == "PCSE00491" || title_id == "PCSG00302") {
         cc.psn_signed_in = false;
         cc.netcheck_offline = true;
     }
