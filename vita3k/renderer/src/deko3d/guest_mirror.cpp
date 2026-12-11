@@ -227,6 +227,39 @@ bool GuestMirror::is_current(const Address address, const uint32_t size) const {
     return true;
 }
 
+bool GuestMirror::is_hot(const Address address, const uint32_t size) {
+    if (!contains(address, size))
+        return false;
+    bool hot = false;
+    const Address end = address + size;
+    for (Address begin = address; begin < end;) {
+        const uint32_t offset = begin - BASE;
+        const uint32_t index = offset / WINDOW_SIZE;
+        const Address window_begin = BASE + index * WINDOW_SIZE;
+        const Address part_end = std::min(end, window_begin + WINDOW_SIZE);
+        if (Window *const window = windows[index].get()) {
+            const uint32_t first_page = (begin - window_begin) / PAGE_SIZE;
+            const uint32_t last_page = (part_end - 1 - window_begin) / PAGE_SIZE;
+            auto &states = window->tracking->state;
+            for (uint32_t page = first_page; page <= last_page; page++) {
+                // Pages written by GPU shader stores live in the mirror, not guest RAM.
+                if (window->copied[page])
+                    return false;
+                const uint8_t state = states[page].load(std::memory_order_relaxed);
+                if (state == Hot) {
+                    hot = true;
+                } else if (state == Written && window->writes[page] + 1 >= HOT_WRITES) {
+                    window->writes[page]++;
+                    states[page].store(Hot, std::memory_order_relaxed);
+                    hot = true;
+                }
+            }
+        }
+        begin = part_end;
+    }
+    return hot;
+}
+
 void GuestMirror::update(MemState &mem, const Address address, const uint32_t size) {
     if (!contains(address, size))
         return;

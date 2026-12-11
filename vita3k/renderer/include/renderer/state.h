@@ -172,9 +172,31 @@ struct State {
     // Monotonic display-queue frame counter used to bound how far sceGxmEndScene
     // notifications can outrun the GPU wait thread.
     std::atomic<uint64_t> submitted_display_frames{ 0 };
+    std::atomic<uint64_t> consumed_display_frames{ 0 };
     std::atomic<uint64_t> completed_display_frames{ 0 };
     std::condition_variable display_frame_done;
     std::mutex display_frame_mutex;
+
+    void mark_consumed_display_frame(uint64_t frame_id) {
+        {
+            const std::lock_guard<std::mutex> lock(display_frame_mutex);
+            if (frame_id > consumed_display_frames.load(std::memory_order_relaxed))
+                consumed_display_frames.store(frame_id, std::memory_order_release);
+        }
+        display_frame_done.notify_all();
+    }
+
+    void wait_for_consumed_display_frame(uint64_t target_frame) {
+        if (consumed_display_frames.load(std::memory_order_acquire) >= target_frame)
+            return;
+        std::unique_lock<std::mutex> lock(display_frame_mutex);
+        while (consumed_display_frames.load(std::memory_order_acquire) < target_frame
+            && !render_abort.load(std::memory_order_relaxed)
+            && !device_lost.load(std::memory_order_acquire)
+            && !command_buffer_queue.is_aborted()) {
+            display_frame_done.wait_for(lock, std::chrono::milliseconds(5));
+        }
+    }
 
     void mark_display_frame_done(uint64_t frame_id) {
         {

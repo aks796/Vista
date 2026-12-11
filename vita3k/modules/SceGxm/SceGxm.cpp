@@ -2527,6 +2527,14 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
     const uint64_t frame_id = emuenv.renderer->submitted_display_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context, frame_id);
 
+    // Keep the guest at most one frame ahead of the render thread so double-buffered
+    // dynamic vertex/index arenas are not overwritten before the render thread has
+    // read the earlier frame from guest RAM.
+    if (frame_id >= 2 && emuenv.renderer->consumed_display_frames.load(std::memory_order_acquire) < frame_id - 1) {
+        const ThreadState::HostWait waiting(thread);
+        emuenv.renderer->wait_for_consumed_display_frame(frame_id - 1);
+    }
+
     return 0;
 }
 

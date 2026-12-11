@@ -181,6 +181,7 @@ COMMAND(new_frame) {
     } else {
         renderer.mark_display_frame_done(frame_id);
     }
+    renderer.mark_consumed_display_frame(frame_id);
 }
 
 // Client side function

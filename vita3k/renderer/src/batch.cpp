@@ -748,6 +748,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
     state.render_abort = false;
     state.submitted_display_frames.store(0, std::memory_order_relaxed);
+    state.consumed_display_frames.store(0, std::memory_order_relaxed);
     state.completed_display_frames.store(0, std::memory_order_relaxed);
     state.render_thread = std::make_unique<std::thread>(render_loop, std::ref(state), std::ref(display), std::ref(gxm), std::ref(mem), std::ref(config));
 }

@@ -107,9 +107,15 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
 
     if (extents.size) {
 #ifdef VITA3K_IDENTITY_MEMORY
-        state.clean_guest_range(data.get(mem), size);
-        if (program.buffer_store)
-            state.guest_mirror.keep_gpu_writes(data.address(), size);
+        if (!program.buffer_store && size <= state.rings[RING_VERTEX].size() / 4
+            && !state.guest_mirror.is_current(data.address(), size)
+            && state.guest_mirror.is_hot(data.address(), size)) {
+            extents = {};
+        } else {
+            state.clean_guest_range(data.get(mem), size);
+            if (program.buffer_store)
+                state.guest_mirror.keep_gpu_writes(data.address(), size);
+        }
 #else
         // a later write-back of the cache must not undo what the program stores
         if (program.buffer_store)
@@ -117,7 +123,8 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
         else
             state.clean_guest_range(data.get(mem), size);
 #endif
-    } else {
+    }
+    if (!extents.size) {
         if (program.buffer_store)
             LOG_ERROR_ONCE("A program stores to memory that is not mapped for the GPU, which is lost");
         state.hold_draw_data();
@@ -381,9 +388,20 @@ static bool prepare_draw(DKContext &context, SceGxmPrimitiveType type, SceGxmInd
     void *const indices_ptr = indices.get(mem);
 
     index_address = state.get_matching_mapping(indices.address(), index_bytes);
-    if (index_address) {
+#ifdef VITA3K_IDENTITY_MEMORY
+    if (index_address && !state.guest_mirror.is_current(indices.address(), index_bytes)) {
+        // Frequently rewritten pages are copied into the GPU-fenced ring so a later
+        // frame cannot overwrite indices that an in-flight GPU frame is still reading.
+        if (index_bytes <= state.rings[RING_INDEX].size() / 4 && state.guest_mirror.is_hot(indices.address(), index_bytes))
+            index_address = 0;
+        else
+            state.clean_guest_range(indices_ptr, index_bytes);
+    }
+#else
+    if (index_address)
         state.clean_guest_range(indices_ptr, index_bytes);
-    } else {
+#endif
+    if (!index_address) {
         uint8_t *const copy = state.rings[RING_INDEX].allocate(index_bytes, index_address);
         if (!copy)
             return false;
@@ -420,9 +438,18 @@ static bool prepare_draw(DKContext &context, SceGxmPrimitiveType type, SceGxmInd
 
         const uint32_t size = static_cast<uint32_t>(needed);
         DkGpuAddr address = state.get_matching_mapping(base, size);
-        if (address) {
+#ifdef VITA3K_IDENTITY_MEMORY
+        if (address && !state.guest_mirror.is_current(base, size)) {
+            if (size <= state.rings[RING_VERTEX].size() / 4 && state.guest_mirror.is_hot(base, size))
+                address = 0;
+            else
+                state.clean_guest_range(Ptr<uint8_t>(base).get(mem), size);
+        }
+#else
+        if (address)
             state.clean_guest_range(Ptr<uint8_t>(base).get(mem), size);
-        } else {
+#endif
+        if (!address) {
             uint8_t *const copy = state.rings[RING_VERTEX].allocate(size, address);
             if (!copy)
                 return false;

@@ -44,6 +44,8 @@ public:
     DkGpuAddr find(Address address, uint32_t size);
     // nothing was written to the pages of the range since they were copied
     bool is_current(Address address, uint32_t size) const;
+    // true if any page in the range is rewritten frequently (promoting pages at HOT_WRITES)
+    bool is_hot(Address address, uint32_t size);
     // copies what was written since the last time
     void update(MemState &mem, Address address, uint32_t size);
     // The GPU is about to write to the range, after update. What it writes stays when the CPU writes next to it.
