@@ -349,11 +349,10 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
 bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) {
     sync_perf_overlay_config(emuenv);
 
-    if (emuenv.frame_count == 0)
-        return false;
-
     const uint64_t generated_frames = emuenv.renderer ? emuenv.renderer->generated_frames.load(std::memory_order_relaxed) : 0;
     if (!metrics.tracking_started) {
+        if (emuenv.frame_count == 0)
+            return false;
         metrics.tracking_started = true;
         metrics.last_fps_time = std::chrono::steady_clock::now();
         metrics.last_generated_frames = generated_frames;
@@ -367,15 +366,15 @@ bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) 
     if (ms < 1000)
         return false;
 
-    const uint32_t frame_count = static_cast<uint32_t>(emuenv.frame_count);
-    if (frame_count == 0) {
+    if (emuenv.kernel.is_threads_paused()) {
         metrics.last_fps_time = now;
         metrics.last_generated_frames = generated_frames;
         return false;
     }
 
-    emuenv.fps = (frame_count * 1000 + ms / 2) / ms;
-    emuenv.ms_per_frame = (ms + frame_count / 2) / frame_count;
+    const uint32_t frame_count = static_cast<uint32_t>(emuenv.frame_count);
+    emuenv.fps = frame_count ? (frame_count * 1000 + ms / 2) / ms : 0;
+    emuenv.ms_per_frame = frame_count ? (ms + frame_count / 2) / frame_count : 0;
     // the frames frame generation added in that time, shown after the game's
     const uint64_t generated = generated_frames - metrics.last_generated_frames;
     const uint32_t generated_fps = static_cast<uint32_t>((generated * 1000 + ms / 2) / ms);
