@@ -20,9 +20,13 @@
 // the .nro links; Horizon has no multi-user model or POSIX signal masking.
 
 #include <errno.h>
+#include <limits.h>
 #include <malloc.h>
 #include <signal.h>
 #include <stddef.h>
+#ifdef VITA3K_SWITCH32
+#include <sys/_iovec.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -110,6 +114,69 @@ long sysconf(int name) {
         return -1;
     }
 }
+
+#ifdef VITA3K_SWITCH32
+// Validated scatter/gather I/O for libsmb2 on libnx32/newlib, derived from
+// the Switch compatibility shims in Vita3K-nx / Cemu-NX / Dolphin-NX.
+static int validate_iovec(const struct iovec *vectors, int count) {
+    if (count < 0 || (count > 0 && vectors == NULL)) {
+        errno = count < 0 ? EINVAL : EFAULT;
+        return 0;
+    }
+#ifdef IOV_MAX
+    if (count > IOV_MAX) {
+        errno = EINVAL;
+        return 0;
+    }
+#endif
+    size_t total = 0;
+    for (int i = 0; i < count; ++i) {
+        if (vectors[i].iov_len > (size_t)SSIZE_MAX - total) {
+            errno = EINVAL;
+            return 0;
+        }
+        total += vectors[i].iov_len;
+    }
+    return 1;
+}
+
+ssize_t readv(int fd, const struct iovec *vectors, int count) {
+    if (!validate_iovec(vectors, count))
+        return -1;
+    ssize_t total = 0;
+    for (int i = 0; i < count; ++i) {
+        if (vectors[i].iov_len == 0)
+            continue;
+        const ssize_t r = read(fd, vectors[i].iov_base, vectors[i].iov_len);
+        if (r < 0)
+            return total ? total : -1;
+        total += r;
+        if ((size_t)r < vectors[i].iov_len)
+            break;
+    }
+    return total;
+}
+
+// Wrapped via -Wl,--wrap=writev on Switch32 because Mesa's rust_switch_stubs.c
+// also defines writev, without the short-write and partial-EAGAIN handling
+// that libsmb2 needs on non-blocking TCP sockets.
+ssize_t __wrap_writev(int fd, const struct iovec *vectors, int count) {
+    if (!validate_iovec(vectors, count))
+        return -1;
+    ssize_t total = 0;
+    for (int i = 0; i < count; ++i) {
+        if (vectors[i].iov_len == 0)
+            continue;
+        const ssize_t r = write(fd, vectors[i].iov_base, vectors[i].iov_len);
+        if (r < 0)
+            return total ? total : -1;
+        total += r;
+        if ((size_t)r < vectors[i].iov_len)
+            break;
+    }
+    return total;
+}
+#endif
 
 #if defined(VITA3K_SWITCH32) && !defined(VITA3K_SWITCH32_VULKAN)
 // devkitARM's newlib has memalign but not posix_memalign (devkitA64's has both).

@@ -173,21 +173,26 @@ elseif(SWITCH)
 			switch/switch_griddb.cpp
 			switch/switch_music.cpp
 			switch/switch_at9.cpp
+			switch/switch_storage.cpp
 			switch/switch_store.cpp
 			switch/switch_themes.cpp
 			switch/switch_update.cpp)
 		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb);
 		# the Library downloads the shader compiler over HTTPS (OpenSSL).
 		# The player's own songs (MP3, M4A) decode with FFmpeg, Vita themes' music
-		# (ATRAC9) with LibAtrac9.
-		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp ffmpeg libatrac9)
-		# New pthreads take their creator's priority (switch32_support.c).
-		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
+		# (ATRAC9) with LibAtrac9. USB (FAT/exFAT/NTFS + UASP) and SMB2/3 live in
+		# vita3k_switch_storage.
+		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp ffmpeg libatrac9 vita3k_switch_storage)
+		# New pthreads take their creator's priority (switch32_support.c), and
+		# writev uses switch_posix_compat.c's short-write-safe implementation
+		# instead of Mesa's rust_switch_stubs.c stub (needed by libsmb2).
+		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate -Wl,--wrap=writev)
 		# switch32_support.c provides __atomic_fetch_add_4 / __atomic_fetch_sub_4
 		# fallbacks for prebuilt libstdc++, libnx startup hooks, and
-		# --wrap=threadCreate. Keep it out of LTO so GCC does not bind LTO units'
-		# atomic builtins to those C wrappers and fold them into recursive loops.
-		set_source_files_properties(switch/switch32_support.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+		# --wrap=threadCreate; switch_posix_compat.c provides --wrap=writev.
+		# Keep both out of LTO so GCC does not fold atomic wrappers or drop
+		# --wrap targets before final link.
+		set_source_files_properties(switch/switch32_support.c switch/switch_posix_compat.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
 	endif()
 	target_include_directories(vita3k PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	target_link_libraries(vita3k PRIVATE SDL3::SDL3 pugixml::pugixml crypto vita3k_7zip)

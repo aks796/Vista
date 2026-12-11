@@ -88,6 +88,9 @@ target_include_directories(miniz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/miniz")
 
 if(SWITCH)
 	add_subdirectory(sevenzip)
+	if(SWITCH32)
+		add_subdirectory(switch_storage)
+	endif()
 endif()
 
 if(NOT VITA3K_USE_SYSTEM_SDL)
