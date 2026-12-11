@@ -1512,21 +1512,10 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_depth_stencil_as_tex
         return slot;
     };
 
-    if (!reading_ds_attachment && (state.features.use_texture_viewport || same_dimension)) {
-        // we can just sample from the surface itself
-        const float inv_surface_width = 1 / static_cast<float>(cached_info.memory_width);
-        const float inv_surface_height = 1 / static_cast<float>(cached_info.memory_height);
-        if (state.features.use_texture_viewport) {
-            texture_viewport->offset = {
-                delta_col_samples * inv_surface_width,
-                delta_row_samples * inv_surface_height
-            };
-            texture_viewport->ratio = {
-                memory_width * inv_surface_width,
-                memory_height * inv_surface_height
-            };
-        }
-
+    // Sub-regions of a depth/stencil surface (e.g. cascaded shadow map atlases)
+    // cannot use texture viewports: hardware edge clamping would clamp to the
+    // whole surface instead of the sub-region and bleed across cascades.
+    if (!reading_ds_attachment && same_dimension) {
         return TextureLookupResult{ ds_slot(cached_info.texture, is_stencil ? cached_info.stencil_slot : cached_info.depth_slot), cached_info.texture.format };
     }
 
