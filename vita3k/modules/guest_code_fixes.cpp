@@ -60,6 +60,7 @@ constexpr const char *UPPERS = "UPPERS";
 constexpr const char *SAO_HOLLOW_FRAGMENT = "pole2";
 constexpr const char *JSTARS_VICTORY_VS = "OpVita";
 constexpr const char *HYPERDEVOTION_NOIRE = "VitaMain";
+constexpr const char *SENRAN_KAGURA_SV = "kaguraSV";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -895,6 +896,130 @@ void find_senran_kagura_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInf
     senran_kagura = { .mode = mode, .fast = false };
     LOG_INFO("{}: Senran Kagura: Estival Versus 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X})",
         module.module_name, site);
+}
+
+// Senran Kagura: Shinovi Versus measures real frame time in its main loop (delta = delta_us * 1e-6 * g_base_fps,
+// where g_base_fps is 30.0 in gameplay and 60.0 in 60 fps menus, except during a fixed-step cutscene that clears
+// g_use_real_dt to 0). In 30 fps gameplay (g_frame_mode == 1), Present busy-waits on g_fps_table[g_frame_mode]
+// ({ 60, 30, 20, 15, 60 }) while the display callback waits g_frame_mode + 1 vblanks. At a vblank above 60 Hz
+// (while g_use_real_dt != 0), we raise g_fps_table[1] from 30 to 60 once per frame in the main loop, pace the
+// display callback to 60 fps (or 30 fps during the fixed-step cutscene) so neither menus nor cutscenes busy-wait,
+// return 0 from GetFrameMode() so its two 0.5x animation-step callers halve their step, and double the two
+// integer-clamped frame timers that truncate delta < 1.0 to 1.
+struct {
+    Address use_real_dt = 0; // global uint8_t flag (1 = real delta time, 0 = fixed 1.0 step)
+    Address mode = 0; // global uint32_t frame divider (0 = 60 fps, 1 = 30 fps, 4 = uncapped)
+    Address fps_table = 0; // global uint32_t[5] Present limiter table { 60, 30, 20, 15, 60 }
+    std::atomic<bool> fast{ false };
+    bool logged_fast = false;
+    std::vector<TogglePatch> toggles;
+} senran_kagura_sv;
+
+void find_senran_kagura_sv_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    senran_kagura_sv.use_real_dt = 0;
+    senran_kagura_sv.mode = 0;
+    senran_kagura_sv.fps_table = 0;
+    senran_kagura_sv.fast.store(false, std::memory_order_relaxed);
+    senran_kagura_sv.logged_fast = false;
+    senran_kagura_sv.toggles.clear();
+
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+
+    // Main loop real-dt check: movw/movt r1,&use_real_dt; ldrb r0,[r1]; cbz r0,...; bl GetBaseFps; ...; delta_us * 1e-6f
+    const Address main_dt = find_one(
+        "?? ?? ?? ?? ?? ?? ?? ?? 08 78 ?? B1 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? D0 E9 04 01 00 EE 90 0A "
+        "43 F2 BD 70 C3 F2 86 50 01 EE 10 0A F8 EE 60 0A");
+    // Present busy-wait: subs r1,r0,r4; vmov s0,r1; movw r1,lo(mode); movw r2,lo(tbl); movt r1,hi(mode); ldr r1,[r1];
+    // movs.w r3,#0x2400; vcvt.f32.u32 s0,s0; movt r2,hi(tbl); ldr.w r1,[r2,r1,lsl#2]; movt r3,#0x4974
+    const Address present = find_one(
+        "01 1B 00 EE 10 1A ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 09 68 5F F4 10 53 B8 EE 40 0A ?? ?? ?? ?? "
+        "52 F8 21 10 C4 F6 74 13");
+    // Display callback: push {r4-r6,lr}; sub sp,#32; ...; movw/movt r0,&mode; ldr r0,[r0]; movs r5,#0; adds r4,r5,#0;
+    // cmp r0,#4; beq skip; movs r5,#1; adds r0,#1
+    const Address disp_cb = find_one(
+        "70 B5 88 B0 06 1C 00 A8 01 A9 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 00 68 00 25 2C 1C 04 28 03 D0 01 25 01 30");
+    if (!main_dt || !present || !disp_cb)
+        return;
+
+    const Address disp_hook = disp_cb + 14;
+    if (!is_mov(mem, main_dt, 0xF240, 1) || !is_mov(mem, main_dt + 4, 0xF2C0, 1)
+        || !is_mov(mem, present + 6, 0xF240, 1) || !is_mov(mem, present + 14, 0xF2C0, 1)
+        || !is_mov(mem, present + 10, 0xF240, 2) || !is_mov(mem, present + 28, 0xF2C0, 2)
+        || !is_mov(mem, disp_hook, 0xF240, 0) || !is_mov(mem, disp_hook + 4, 0xF2C0, 0))
+        return;
+
+    const Address use_real_dt = mov_value(mem, main_dt, main_dt + 4);
+    const Address mode = mov_value(mem, present + 6, present + 14);
+    const Address fps_table = mov_value(mem, present + 10, present + 28);
+    if (mov_value(mem, disp_hook, disp_hook + 4) != mode
+        || !is_valid_addr_range_size(mem, use_real_dt, 1)
+        || !is_valid_addr_range_size(mem, mode, sizeof(uint32_t))
+        || !is_valid_addr_range_size(mem, fps_table, 5 * sizeof(uint32_t))
+        || *Ptr<const uint32_t>(fps_table).get(mem) != 60u
+        || *Ptr<const uint32_t>(fps_table + 4).get(mem) != 30u)
+        return;
+
+    // Locate GetFrameMode(): movw r0,lo(mode); movt r0,hi(mode); ldr r0,[r0]; bx lr
+    Address get_mode = 0;
+    for (const Address site : find_code(mem, module, parse_bytes("?? ?? ?? ?? ?? ?? ?? ?? 00 68 70 47"))) {
+        if (is_mov(mem, site, 0xF240, 0) && is_mov(mem, site + 4, 0xF2C0, 0)
+            && mov_value(mem, site, site + 4) == mode) {
+            if (get_mode) {
+                get_mode = 0;
+                break;
+            }
+            get_mode = site;
+        }
+    }
+    if (!get_mode)
+        return;
+
+    const Address sync_stub = create_hle_stub(mem, 0x5E7A9C32, "senranKaguraSvSyncRate");
+    const Address disp_stub = create_hle_stub(mem, 0x5E7A9C33, "senranKaguraSvDisplayMode");
+    const Address get_mode_stub = create_hle_stub(mem, 0x5E7A9C34, "senranKaguraSvGetMode");
+    if (!sync_stub || !disp_stub || !get_mode_stub)
+        return;
+
+    const auto sync_call = branch_code(sync_stub, true);
+    const auto disp_call = branch_code(disp_stub, true);
+    const auto get_mode_jump = branch_code(get_mode_stub, false);
+    if (!write_guest_code(mem, main_dt, sync_call.data(), sizeof(sync_call))
+        || !write_guest_code(mem, disp_hook, disp_call.data(), sizeof(disp_call))
+        || !write_guest_code(mem, get_mode, get_mode_jump.data(), sizeof(get_mode_jump)))
+        return;
+
+    std::vector<TogglePatch> toggles;
+    // Combat recovery timer: max(1, (int)GetScaledDelta()) counted up to 60 -> 120
+    if (const Address s = find_one("?? ?? ?? ?? BD EE C0 0A D4 F8 E0 11 10 EE 10 0A 00 28 00 DC 01 20 08 18 C4 F8 E0 01 3C 28")) {
+        TogglePatch p{ .at = s + 28, .size = 2 };
+        constexpr uint16_t slow = 0x283Cu; // cmp r0, #60
+        constexpr uint16_t fast = 0x2878u; // cmp r0, #120
+        std::memcpy(p.slow.data(), &slow, sizeof(slow));
+        std::memcpy(p.fast.data(), &fast, sizeof(fast));
+        toggles.push_back(p);
+    }
+    // Idle timer: max(1, (int)GetScaledDelta()) counted up to 1350 -> 2700
+    if (const Address s = find_one(
+            "?? ?? ?? ?? BD EE C0 0A ?? ?? ?? ?? ?? ?? ?? ?? 08 68 10 EE 10 2A 49 68 00 2A 00 DC 01 22 "
+            "?? ?? ?? ?? 89 18 ?? ?? ?? ?? 59 60 40 F2 46 52 91 42")) {
+        TogglePatch p{ .at = s + 42, .size = 4 };
+        const auto slow = thumb_mov(0xF240, 2, 1350u);
+        const auto fast = thumb_mov(0xF240, 2, 2700u);
+        std::memcpy(p.slow.data(), slow.data(), sizeof(slow));
+        std::memcpy(p.fast.data(), fast.data(), sizeof(fast));
+        toggles.push_back(p);
+    }
+
+    senran_kagura_sv.use_real_dt = use_real_dt;
+    senran_kagura_sv.mode = mode;
+    senran_kagura_sv.fps_table = fps_table;
+    senran_kagura_sv.toggles = std::move(toggles);
+    LOG_INFO("{}: Senran Kagura: Shinovi Versus 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, 0x{:08X}, 0x{:08X}, {} toggle patches)",
+        module.module_name, main_dt, disp_hook, get_mode, senran_kagura_sv.toggles.size());
 }
 
 // Uppers runs at 30 fps (sceDisplayWaitVblankStartMulti(2)) with its combat, movement, camera, effects and
@@ -2055,6 +2180,51 @@ EXPORT(uint32_t, senranKaguraPresentMode) {
     return (fast && mode == 1u) ? 0u : mode;
 }
 
+EXPORT(uint32_t, senranKaguraSvSyncRate) {
+    MemState &mem = emuenv.mem;
+    const uint8_t use_real_dt = is_valid_addr_range_size(mem, senran_kagura_sv.use_real_dt, 1)
+        ? *Ptr<const uint8_t>(senran_kagura_sv.use_real_dt).get(mem)
+        : 1u;
+    const bool want_60 = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    const bool fast = want_60 && use_real_dt != 0;
+    if (fast != senran_kagura_sv.fast.load(std::memory_order_relaxed)) {
+        senran_kagura_sv.fast.store(fast, std::memory_order_relaxed);
+        if (senran_kagura_sv.fps_table && is_valid_addr_range_size(mem, senran_kagura_sv.fps_table + 4, sizeof(uint32_t)))
+            *Ptr<uint32_t>(senran_kagura_sv.fps_table + 4).get(mem) = fast ? 60u : 30u;
+        for (const TogglePatch &patch : senran_kagura_sv.toggles)
+            write_guest_code(mem, patch.at, (fast ? patch.fast : patch.slow).data(), patch.size);
+    }
+    if (want_60 != senran_kagura_sv.logged_fast) {
+        senran_kagura_sv.logged_fast = want_60;
+        LOG_INFO("Senran Kagura: Shinovi Versus: {} fps", want_60 ? 60 : 30);
+    }
+    return use_real_dt;
+}
+
+EXPORT(uint32_t, senranKaguraSvDisplayMode) {
+    MemState &mem = emuenv.mem;
+    const uint32_t mode = is_valid_addr_range_size(mem, senran_kagura_sv.mode, sizeof(uint32_t))
+        ? *Ptr<const uint32_t>(senran_kagura_sv.mode).get(mem)
+        : 1u;
+    const int rate = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed);
+    if (rate <= 60 || mode == 4u)
+        return mode;
+    const uint32_t v60 = static_cast<uint32_t>(std::max(1, rate / 60));
+    if (mode == 0u)
+        return v60 - 1u;
+    if (mode == 1u)
+        return (senran_kagura_sv.fast.load(std::memory_order_relaxed) ? v60 : v60 * 2u) - 1u;
+    return mode;
+}
+
+EXPORT(uint32_t, senranKaguraSvGetMode) {
+    MemState &mem = emuenv.mem;
+    const uint32_t mode = is_valid_addr_range_size(mem, senran_kagura_sv.mode, sizeof(uint32_t))
+        ? *Ptr<const uint32_t>(senran_kagura_sv.mode).get(mem)
+        : 1u;
+    return (senran_kagura_sv.fast.load(std::memory_order_relaxed) && mode == 1u) ? 0u : mode;
+}
+
 EXPORT(uint32_t, uppersSyncRate) {
     MemState &mem = emuenv.mem;
     const uint32_t interval = is_valid_addr_range_size(mem, uppers.interval, sizeof(uint32_t))
@@ -2376,6 +2546,8 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_gravity_rush_frame_rate(emuenv, module);
         find_senran_kagura_frame_rate(emuenv, module);
     }
+    if (is_module(module, SENRAN_KAGURA_SV))
+        find_senran_kagura_sv_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, UPPERS) == 0)
         find_uppers_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, SAO_HOLLOW_FRAGMENT) == 0)
