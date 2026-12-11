@@ -861,12 +861,9 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "switch-lsfg-enabled") return bool_text(cc.switch_lsfg_enabled);
     if (key == "switch-lsfg-flow-scale") return fmt::format("{}", cc.switch_lsfg_flow_scale);
     if (key == "anisotropic-filtering") return std::to_string(cc.anisotropic_filtering);
-    if (key == "memory-mapping") return cc.memory_mapping;
     if (key == "disable-surface-sync") return bool_text(cc.disable_surface_sync);
     if (key == "surface-sync-max-pixels") return std::to_string(cc.surface_sync_max_pixels);
-    if (key == "texture-cache") return bool_text(cc.texture_cache);
     if (key == "async-pipeline-compilation") return bool_text(cc.async_pipeline_compilation);
-    if (key == "shader-cache") return bool_text(cc.shader_cache);
     if (key == "shader-prepare") return bool_text(cc.shader_prepare);
     if (key == "vblank-rate") return std::to_string(cc.vblank_rate);
     if (key == "audio-volume") return std::to_string(cc.audio_volume);
@@ -900,12 +897,9 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "switch-lsfg-enabled") cc.switch_lsfg_enabled = text_bool(v);
     else if (key == "switch-lsfg-flow-scale") cc.switch_lsfg_flow_scale = std::strtof(v.c_str(), nullptr);
     else if (key == "anisotropic-filtering") cc.anisotropic_filtering = std::atoi(v.c_str());
-    else if (key == "memory-mapping") cc.memory_mapping = v;
     else if (key == "disable-surface-sync") cc.disable_surface_sync = text_bool(v);
     else if (key == "surface-sync-max-pixels") cc.surface_sync_max_pixels = std::atoi(v.c_str());
-    else if (key == "texture-cache") cc.texture_cache = text_bool(v);
     else if (key == "async-pipeline-compilation") cc.async_pipeline_compilation = text_bool(v);
-    else if (key == "shader-cache") cc.shader_cache = text_bool(v);
     else if (key == "shader-prepare") cc.shader_prepare = text_bool(v);
     else if (key == "vblank-rate") cc.vblank_rate = std::atoi(v.c_str());
     else if (key == "audio-volume") cc.audio_volume = std::atoi(v.c_str());

@@ -69,6 +69,12 @@ std::vector<SettingsPage> settings_template(bool game) {
     Setting fsr_sharpness = option("fsr-sharpness", "FSR sharpness", sharpness);
     fsr_sharpness.shown_with = "screen-filter";
     fsr_sharpness.shown_with_value = "FSR";
+    // With surface sync on: what goes back to the game's memory at each
+    // scene's end (small passes: luminance and other reductions only).
+    Setting surface_sync_covers = option("surface-sync-max-pixels", "Surface sync covers", { { "Everything", "0" }, { "Small passes (128x128)", "16384" },
+        { "Medium passes (256x256)", "65536" } });
+    surface_sync_covers.shown_with = "disable-surface-sync";
+    surface_sync_covers.shown_with_value = "false";
 
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
@@ -83,26 +89,20 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("docked-resolution-multiplier", "Docked resolution", RESOLUTIONS),
         option("high-accuracy", "High accuracy", ON_OFF),
         option("force-full-precision", "Full-precision shaders", ON_OFF),
+        // The setting is "disable"; the screen shows what it turns on.
+        option("disable-surface-sync", "Surface sync", { { "On", "false" }, { "Off", "true" } }),
+        surface_sync_covers,
         option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },
             { "FXAA", "FXAA" }, { "FSR", "FSR" } }),
         fsr_sharpness,
         option("stretch_the_display_area", "Stretch to screen", ON_OFF),
         option("v-sync", "VSync", ON_OFF),
         option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
-        option("memory-mapping", "Memory mapping", { { "Double buffer", "double-buffer" }, { "Off", "disabled" } }),
-        // The setting is "disable"; the screen shows what it turns on.
-        option("disable-surface-sync", "Surface sync", { { "On", "false" }, { "Off", "true" } }),
-        // With surface sync on: what goes back to the game's memory at each
-        // scene's end (small passes: luminance and other reductions only).
-        option("surface-sync-max-pixels", "Surface sync covers", { { "Everything", "0" }, { "Small passes (128x128)", "16384" },
-            { "Medium passes (256x256)", "65536" } }),
-        option("texture-cache", "Texture cache", ON_OFF),
+        option("vblank-rate", "Vblank rate", { { "60 Hz", "60" }, { "120 Hz", "120" } }),
         option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),
-        option("shader-cache", "Shader cache", ON_OFF),
         // Translate a game's shaders while it starts for the first time, so it does
         // not translate them in play (app/src/shader_prepare.cpp).
         option("shader-prepare", "Prepare shaders at first start", ON_OFF),
-        option("vblank-rate", "Vblank rate", { { "60 Hz", "60" }, { "120 Hz", "120" } }),
     } });
     pages.push_back({ "Audio", {
         option("audio-volume", "Volume", steps(0, 100, 10, "%")),

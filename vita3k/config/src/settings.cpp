@@ -277,6 +277,9 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.screen_filter = gpu.attribute("screen-filter").as_string();
         out.fsr_sharpness = gpu.attribute("fsr-sharpness").as_float(out.fsr_sharpness);
         out.memory_mapping = gpu.attribute("memory-mapping").as_string();
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+        out.memory_mapping = "double-buffer";
+#endif
         out.v_sync = gpu.attribute("v-sync").as_bool();
         out.anisotropic_filtering = gpu.attribute("anisotropic-filtering").as_int();
         out.async_pipeline_compilation = gpu.attribute("async-pipeline-compilation").as_bool();
@@ -299,6 +302,10 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.shader_prepare = gpu.attribute("shader-prepare").as_bool(true);
         out.spirv_shader = gpu.attribute("spirv-shader").as_bool(out.spirv_shader);
         out.texture_cache = gpu.attribute("texture-cache").as_bool(true);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+        out.shader_cache = true;
+        out.texture_cache = true;
+#endif
     }
 
     if (!config_child.child("audio").empty()) {

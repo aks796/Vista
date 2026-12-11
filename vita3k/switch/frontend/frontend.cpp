@@ -129,7 +129,7 @@ constexpr float CARD_Y = 136.f;
 constexpr float CARD_BOTTOM = 650.f;
 constexpr float LIST_Y = CARD_Y + 8.f;
 constexpr float LIST_BOTTOM = CARD_BOTTOM - 8.f;
-constexpr float ROW_H = 64.f;
+constexpr float ROW_H = 62.f;
 constexpr float PANEL_W = 446.f;
 constexpr float PANEL_X = SCREEN_W - PANEL_W - 24.f;
 constexpr float PANEL_Y = 56.f;
@@ -1445,7 +1445,10 @@ Frontend::TouchList Frontend::touch_list() {
     if (m_settings.open) {
         if (m_settings.picker.open)
             return { &m_picker_fling, &m_settings.picker.scroll, picker_max() };
-        return { &m_settings_fling, &m_settings.scroll, settings_max() };
+        const float max = settings_max();
+        if (max <= 0.f)
+            return {};
+        return { &m_settings_fling, &m_settings.scroll, max };
     }
     if (m_popover.open)
         return {};
@@ -2885,6 +2888,7 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
             m_settings.level = 0;
             m_settings.row = m_settings.saved_row;
             m_settings.scroll = 0;
+            m_settings_fling.stop();
         } else {
             close_settings();
         }

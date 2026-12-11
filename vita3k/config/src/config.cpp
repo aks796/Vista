@@ -130,6 +130,11 @@ static void update_members(Config &self, const YAML::Node &p_yaml_node) {
         self.high_accuracy = false;
         self.force_full_precision = false;
     }
+#ifndef __SWITCH2__
+    self.memory_mapping = "double-buffer";
+    self.shader_cache = true;
+    self.texture_cache = true;
+#endif
 #endif
 
     if (!p_yaml_node["check-for-updates-mode"].IsDefined() && p_yaml_node["check-for-updates"].IsDefined()) {
