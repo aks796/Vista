@@ -109,7 +109,14 @@ add_compile_options(
 if(SWITCH32)
 	# libnx32's float ABI and FPU, and int-sized enums everywhere (FFmpeg writes
 	# enum fields as int; see deps32/build_deps32.sh).
-	add_compile_options(-mfloat-abi=softfp -mfpu=neon-fp-armv8 -fno-short-enums)
+	# Override Generic-dkP's -fPIC with -fPIE so ARM32 avoids GOT indirections on
+	# this static PIE executable and keeps an extra register free in hot loops.
+	add_compile_options(-mfloat-abi=softfp -mfpu=neon-fp-armv8 -fno-short-enums -fPIE -fno-semantic-interposition)
+	if(CMAKE_BUILD_TYPE STREQUAL "Release")
+		set(CMAKE_C_VISIBILITY_PRESET hidden)
+		set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+		set(CMAKE_VISIBILITY_INLINES_HIDDEN 1)
+	endif()
 endif()
 endif()
 
@@ -118,9 +125,7 @@ endif()
 # CMake GNU Release level used by the Ticu port. Append -O3 so it takes
 # precedence over the platform default without replacing the cached toolchain
 # flags (which also contain required Horizon options).
-if(NOT SWITCH32)
-	add_compile_options("$<$<CONFIG:Release>:-O3>")
-endif()
+add_compile_options("$<$<CONFIG:Release>:-O3>")
 
 # Use pipes instead of temporary files between compiler stages. This both speeds
 # up the build and avoids depending on a writable native %TEMP% (some msys2/CI
@@ -221,18 +226,14 @@ set(USE_DISCORD_RICH_PRESENCE OFF CACHE BOOL "" FORCE)  # x86_64/APPLE only anyw
 # The port is now past early bring-up. Match the Ticu Release configuration and
 # let GCC optimize across Vita3K's many static libraries; this particularly
 # helps the small CPU/JIT/HLE helpers on the serial guest execution path.
-if(SWITCH32)
-	# The 32-bit toolchain runs emulated on the build host; LTO's link would
-	# take hours there.
-	set(USE_LTO NEVER CACHE STRING "" FORCE)
-else()
-set(USE_LTO RELEASE_ONLY CACHE STRING "" FORCE)
-
-# CMake selects -flto=auto for GCC, but Ninja does not provide GNU make's
-# jobserver and devkitA64 consequently runs the LTRANS partitions serially.
-# Bound the Release link to eight workers explicitly. This changes build
-# parallelism only; the objects remain regular GCC LTO objects.
-add_link_options("$<$<CONFIG:Release>:-flto=8>")
+# Pass -DUSE_LTO=NEVER if building on an emulated host where LTO linking is slow.
+set(USE_LTO RELEASE_ONLY CACHE STRING "Use interprocedural optimization/link time optimization")
+if(NOT USE_LTO STREQUAL "NEVER")
+	# CMake selects -flto=auto for GCC, but Ninja does not provide GNU make's
+	# jobserver and devkitPro's GCC consequently runs the LTRANS partitions serially.
+	# Bound the Release link to eight workers explicitly. This changes build
+	# parallelism only; the objects remain regular GCC LTO objects.
+	add_link_options("$<$<CONFIG:Release>:-flto=8>")
 endif()
 
 # The 32-bit build has its own graphics stack (mesa-switch32).

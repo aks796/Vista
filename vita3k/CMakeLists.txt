@@ -183,6 +183,11 @@ elseif(SWITCH)
 		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp ffmpeg libatrac9)
 		# New pthreads take their creator's priority (switch32_support.c).
 		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
+		# switch32_support.c provides __atomic_fetch_add_4 / __atomic_fetch_sub_4
+		# fallbacks for prebuilt libstdc++, libnx startup hooks, and
+		# --wrap=threadCreate. Keep it out of LTO so GCC does not bind LTO units'
+		# atomic builtins to those C wrappers and fold them into recursive loops.
+		set_source_files_properties(switch/switch32_support.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
 	endif()
 	target_include_directories(vita3k PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	target_link_libraries(vita3k PRIVATE SDL3::SDL3 pugixml::pugixml crypto vita3k_7zip)
