@@ -123,6 +123,16 @@ constexpr GuestCodeFix fixes[] = {
         "01 20 C8 F8 08 00 08 F1 18 05 00 29 ?? D1 28 1C ?? ?? ?? ?? D8 F8 08 00 02 28 98 F8 0C 10 F4 D1", // movs r0,#1; str.w r0,[r8,#8]; add.w r5,r8,#24; cmp r1,#0; bne; adds r0,r5,#0; bl WaitSema; ldr.w r0,[r8,#8]; cmp r0,#2; ldrb.w r1,[r8,#12]; bne
         "00 BF 00 BF 00 BF", // nop; nop; nop
     },
+    // This is for Sonic & All-Stars Racing Transformed. Its lock-free slot allocator pops the highest set bit with
+    // "strex r1, r1, [r2]", using the same register for both the status and the stored value. ARM leaves Rd == Rt
+    // unpredictable (only the Vita's Cortex-A9 happens to tolerate it); ip (r12) is already dead after bic and
+    // recomputed on retry, so it holds the strex status instead.
+    {
+        "ASN_App_Vita",
+        "lock-free bitmask pop uses a distinct status register for strex",
+        "02 46 4F F0 00 43 52 E8 00 1F B1 FA 81 F0 23 FA 00 FC D0 F1 1F 00 21 EA 0C 01 42 E8 00 11 91 F0 00 0F F0 D8 BF F3 5F 8F 70 47", // mov r2,r0; mov.w r3,#0x80000000; ldrex r1,[r2]; clz r0,r1; lsr.w ip,r3,r0; rsbs r0,r0,#31; bic.w r1,r1,ip; strex r1,r1,[r2]; teq r1,#0; bhi -0x1c; dmb sy; bx lr
+        "02 46 4F F0 00 43 52 E8 00 1F B1 FA 81 F0 23 FA 00 FC D0 F1 1F 00 21 EA 0C 01 42 E8 00 1C 9C F0 00 0F F0 D8 BF F3 5F 8F 70 47", // same, with strex ip,r1,[r2]; teq ip,#0
+    },
 };
 // clang-format on
 
