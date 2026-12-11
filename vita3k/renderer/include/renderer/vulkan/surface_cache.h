@@ -420,6 +420,9 @@ public:
     // way into a render target rather than at its base.
     std::map<Address, ColorSurfaceCacheInfo *>::iterator find_color_surface_containing(Address address, uint32_t size);
     bool sync_surface_for_gpu_read(Address address, uint32_t size);
+    bool last_written_surface_read_by_gpu() const {
+        return last_written_surface && last_written_surface->gpu_read_needs_barrier;
+    }
     // surface-sync-max-pixels diagnostics: a texture about to be uploaded from
     // guest memory; logs it once if it lies in a target scene ends leave partly
     // on the GPU.

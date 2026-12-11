@@ -267,6 +267,8 @@ void DKSurfaceCache::update_guest_content(const MemState &mem, ColorSurfaceCache
         return;
     for (CastedTexture &casted : info.casted_textures)
         casted.scene_timestamp = 0;
+    info.gpu_read_scene = 0;
+    info.gpu_read_draw = 0;
 }
 
 void DKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
@@ -284,6 +286,13 @@ void DKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
     info.guest_content = {};
 
     state.destroy_image(info.blit_image);
+    if (info.gpu_read_buffer) {
+        Block old_buffer = info.gpu_read_buffer;
+        info.gpu_read_buffer = {};
+        state.defer([old_buffer]() mutable { old_buffer.destroy(); });
+    }
+    info.gpu_read_scene = 0;
+    info.gpu_read_draw = 0;
     for (const auto &alternate : info.alternate_views)
         release_slot(alternate.slot);
     info.alternate_views.clear();
@@ -333,6 +342,9 @@ void DKSurfaceCache::cleanup() {
         info.casted_textures.clear();
         info.alternate_views.clear();
         free_image(info.blit_image);
+        info.gpu_read_buffer.destroy();
+        info.gpu_read_scene = 0;
+        info.gpu_read_draw = 0;
         free_image(info.texture);
     }
 
@@ -561,6 +573,8 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     // only remember the swizzle here, it will be useful if we get to present or sample from this image with a different swizzle
     info_added.swizzle = color::translate_swizzle(color->colorFormat);
     info_added.written_scene = context->scene_timestamp;
+    info_added.gpu_read_scene = 0;
+    info_added.gpu_read_draw = 0;
     const auto phase_view = phase_view_surfaces.find(address);
     info_added.has_phase_view = phase_view != phase_view_surfaces.end() && phase_view->second == base_format;
     info_added.raw_bits = false;

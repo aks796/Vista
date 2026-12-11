@@ -2702,7 +2702,7 @@ bool VKSurfaceCache::submit_immediate_surface_sync(ColorSurfaceCacheInfo &surfac
 }
 
 bool VKSurfaceCache::sync_surface_for_gpu_read(Address address, uint32_t size) {
-    if (!state.features.enable_memory_mapping || state.disable_surface_sync)
+    if (!state.features.enable_memory_mapping)
         return false;
 
     auto it = color_address_lookup.upper_bound(address);
@@ -2710,20 +2710,19 @@ bool VKSurfaceCache::sync_surface_for_gpu_read(Address address, uint32_t size) {
         return false;
     --it;
 
-    if (it->first != address) {
-        const bool contained = address >= it->first
-            && static_cast<uint64_t>(address) + size <= static_cast<uint64_t>(it->first) + it->second->total_bytes;
-        if (!contained && it != color_address_lookup.begin())
-            --it;
-    }
+    const auto contains_start = [&](const auto &candidate) {
+        return address >= candidate->first
+            && static_cast<uint64_t>(address) < static_cast<uint64_t>(candidate->first) + candidate->second->total_bytes;
+    };
+
+    if (!contains_start(it) && it != color_address_lookup.begin())
+        --it;
 
     ColorSurfaceCacheInfo &surface = *it->second;
-    const bool contained = address >= it->first
-        && static_cast<uint64_t>(address) + size <= static_cast<uint64_t>(it->first) + surface.total_bytes;
-    if (!contained)
+    if (!contains_start(it) || surface.tiling != SurfaceTiling::Linear || surface.stride_bytes == 0)
         return false;
 
-    constexpr uint32_t minimum_read_size = KiB(16);
+    const uint32_t minimum_read_size = std::min<uint32_t>(KiB(16), surface.stride_bytes);
     if (it->first != address && size != 0 && size < minimum_read_size)
         return false;
 
@@ -2747,7 +2746,7 @@ bool VKSurfaceCache::sync_surface_for_gpu_read(Address address, uint32_t size) {
     const bool partial_before = surface.writeback_partial;
     const bool read_seen_before = surface.memory_read_seen;
     surface.memory_read_seen = true;
-    if (!needed_before)
+    if (!needed_before || state.disable_surface_sync)
         surface.gpu_read_sync_only = true;
     surface.gpu_read_needs_barrier = true;
 

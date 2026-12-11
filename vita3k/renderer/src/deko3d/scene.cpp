@@ -78,6 +78,13 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
     const uint32_t declared = program.uniform_buffer_sizes.at(block_num) * 4;
     const uint32_t read_size = program.uniform_read_sizes.at(block_num);
     size = std::max<uint32_t>(std::min<uint32_t>(size, declared), read_size);
+    if (!program.buffer_store) {
+        if (const DkBufExtents surface_extents = state.surface_cache.retrieve_color_surface_as_buffer(data.address(), size); surface_extents.size) {
+            (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = surface_extents;
+            context.has_storage = true;
+            return;
+        }
+    }
     DkBufExtents extents = state.get_mapping_from(data.address(), size);
     if (extents.size) {
         size = std::min(size, extents.size);
@@ -521,6 +528,7 @@ void draw(DKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (instance_count) {
         record_draw_rect(context);
         context.scene_has_unsynced_color_draw = true;
+        context.draw_sequence++;
         if (record.front_depth_write_mode == SCE_GXM_DEPTH_WRITE_ENABLED)
             context.scene_wrote_depth = true;
     }

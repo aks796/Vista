@@ -123,6 +123,11 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // only used when upscaling is enabled, to downscale the image first
     Image blit_image;
 
+    // linear copy kept on the GPU for shaders reading this surface as a storage buffer
+    Block gpu_read_buffer{};
+    uint64_t gpu_read_scene = 0;
+    uint64_t gpu_read_draw = 0;
+
     // always set for linear surfaces, as guest reads cannot be trapped
     bool need_surface_sync = false;
     // do we need some CPU convert/unswizzling part for surface sync
@@ -301,6 +306,7 @@ public:
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
     std::optional<TextureLookupResult> retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only, bool allow_raw_bits = false);
     std::optional<TextureLookupResult> retrieve_color_surface_as_cube_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format);
+    DkBufExtents retrieve_color_surface_as_buffer(Address address, uint32_t size);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
     bool begin_ds_scene_depth_check(const SceGxmDepthStencilSurface &depth_stencil, bool this_scene_stores, Address scene_color_addr);

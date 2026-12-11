@@ -225,6 +225,131 @@ std::map<Address, ColorSurfaceCacheInfo *>::iterator DKSurfaceCache::find_color_
     return color_address_lookup.end();
 }
 
+DkBufExtents DKSurfaceCache::retrieve_color_surface_as_buffer(Address address, uint32_t size) {
+    if (size == 0 || color_address_lookup.empty())
+        return {};
+
+    // Look for a cached linear color surface covering the start of the read.
+    // Shaders may declare a storage buffer larger than the surface itself,
+    // so match the start address rather than requiring address + size to fit.
+    auto it = color_address_lookup.upper_bound(address);
+    ColorSurfaceCacheInfo *matched = nullptr;
+    Address base = 0;
+    for (int step = 0; step < 2; step++) {
+        if (it == color_address_lookup.begin())
+            break;
+        --it;
+        if (address >= it->first
+            && static_cast<uint64_t>(address) < static_cast<uint64_t>(it->first) + it->second->total_bytes) {
+            base = it->first;
+            matched = it->second;
+            break;
+        }
+    }
+    if (!matched)
+        return {};
+
+    ColorSurfaceCacheInfo &surface = *matched;
+    if (!surface.texture || surface.dirty)
+        return {};
+    if (surface.last_frame_rendered + MAX_FRAMES_RENDERING <= state.frame_timestamp)
+        return {};
+    if (surface.last_frame_cpu_written >= surface.last_frame_rendered)
+        return {};
+    if (surface.tiling != SurfaceTiling::Linear)
+        return {};
+
+    const uint32_t guest_bpp = gxm::bits_per_pixel(surface.format) / 8;
+    const uint32_t host_bpp = get_bytes_per_block(surface.texture.format);
+    if (!guest_bpp || host_bpp != guest_bpp || surface.stride_bytes == 0 || surface.stride_bytes % guest_bpp != 0)
+        return {};
+
+    const bool direct_mapping = !format_need_additional_memory(surface.format)
+        && !surface_is_repacked_u4u4u4u4(surface)
+        && !surface_is_repacked_float(surface)
+        && surface.swizzle[0] == DkImageSwizzle_Red;
+    if (!direct_mapping)
+        return {};
+
+    const uint32_t offset = address - base;
+    if ((offset & 3U) != 0)
+        return {};
+    const uint32_t minimum_read_size = std::min<uint32_t>(KiB(16), surface.stride_bytes);
+    if (offset != 0 && size < minimum_read_size)
+        return {};
+
+    const uint32_t copy_width = surface.bound_width ? surface.bound_width : surface.original_width;
+    const uint32_t copy_height = surface.bound_height ? surface.bound_height : surface.original_height;
+    const uint32_t copy_size = surface.stride_bytes * copy_height;
+    if (copy_width == 0 || copy_height == 0 || surface.stride_bytes < copy_width * guest_bpp || offset >= copy_size)
+        return {};
+
+    if (surface.gpu_read_buffer && surface.gpu_read_buffer.size < copy_size) {
+        Block old_buffer = surface.gpu_read_buffer;
+        surface.gpu_read_buffer = {};
+        surface.gpu_read_scene = 0;
+        surface.gpu_read_draw = 0;
+        state.defer([old_buffer]() mutable { old_buffer.destroy(); });
+    }
+    if (!surface.gpu_read_buffer
+        && !surface.gpu_read_buffer.create(state.device, copy_size, DkMemBlockFlags_GpuCached))
+        return {};
+
+    DKContext *context = static_cast<DKContext *>(state.context);
+    const bool is_same_image = context->current_color_image == &surface.texture;
+    const bool need_copy = (surface.gpu_read_scene != surface.written_scene)
+        || (is_same_image && context->scene_has_unsynced_color_draw && surface.gpu_read_draw != context->draw_sequence);
+    if (need_copy) {
+        const DkCmdBuf target_cmd = is_same_image ? state.cmd : state.pre_cmd;
+        dkCmdBufBarrier(target_cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+
+        const Image *source_image = &surface.texture;
+        if (state.res_multiplier != 1.0f) {
+            if (!can_blit(surface.texture.format))
+                return {};
+
+            Image &blit_image = surface.blit_image;
+            if (blit_image && blit_image.format != surface.texture.format)
+                state.destroy_image(blit_image);
+            if (!blit_image && !state.create_image(blit_image, surface.texture.format, surface.original_width, surface.original_height, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine))
+                return {};
+
+            const uint32_t src_width = std::clamp<uint32_t>(static_cast<uint32_t>(std::ceil(copy_width * state.res_multiplier)), 1U, surface.width);
+            const uint32_t src_height = std::clamp<uint32_t>(static_cast<uint32_t>(std::ceil(copy_height * state.res_multiplier)), 1U, surface.height);
+            DkImageView src_view = surface.texture.view();
+            DkImageView dst_view = blit_image.view();
+            if (surface.raw_bits)
+                src_view.format = dst_view.format = DkImageFormat_RGBA16_Unorm;
+            const DkImageRect src_rect{ 0, 0, 0, src_width, src_height, 1 };
+            const DkImageRect dst_rect{ 0, 0, 0, copy_width, copy_height, 1 };
+            if (is_same_image)
+                state.blit_barrier();
+            else
+                state.pre_blit_barrier();
+            dkCmdBufBlitImage(target_cmd, &src_view, &src_rect, &dst_view, &dst_rect, DkBlitFlag_FilterNearest, 0);
+            source_image = &blit_image;
+        }
+
+        const DkImageView view = source_image->view();
+        const DkImageRect rect{ 0, 0, 0, copy_width, copy_height, 1 };
+        const DkCopyBuf destination{ surface.gpu_read_buffer.gpu, surface.stride_bytes, 0 };
+        if (is_same_image)
+            state.copy_barrier();
+        else
+            state.pre_copy_barrier();
+        dkCmdBufCopyImageToBuffer(target_cmd, &view, &rect, &destination, 0);
+        dkCmdBufBarrier(target_cmd, DkBarrier_Full, DkInvalidateFlags_Shader);
+
+        surface.gpu_read_scene = surface.written_scene;
+        surface.gpu_read_draw = is_same_image ? context->draw_sequence : 0;
+    }
+
+    return DkBufExtents{
+        surface.gpu_read_buffer.gpu + offset,
+        std::min<uint32_t>(size, copy_size - offset),
+    };
+}
+
 void DKSurfaceCache::note_cpu_write(const Address address) {
     auto it = color_address_lookup.upper_bound(address);
     if (it == color_address_lookup.begin())

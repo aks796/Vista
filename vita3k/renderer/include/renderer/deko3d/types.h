@@ -246,6 +246,7 @@ struct DKContext : public renderer::Context {
 
     bool scene_wrote_depth = false;
     bool scene_has_unsynced_color_draw = false;
+    uint64_t draw_sequence = 0;
     int32_t draw_rect_x0 = INT32_MAX;
     int32_t draw_rect_y0 = INT32_MAX;
     int32_t draw_rect_x1 = 0;

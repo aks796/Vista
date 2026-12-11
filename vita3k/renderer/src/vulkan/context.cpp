@@ -948,7 +948,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 
     state.surface_cache.note_scene_draw_rect(draw_rect_x0, draw_rect_y0, draw_rect_x1, draw_rect_y1);
     ColorSurfaceCacheInfo *surface_info = nullptr;
-    if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
+    if (state.features.enable_memory_mapping && (!state.disable_surface_sync || state.surface_cache.last_written_surface_read_by_gpu()) && submit)
         surface_info = state.surface_cache.perform_surface_sync(true);
     if (surface_info)
         scene_has_unsynced_color_draw = false;
