@@ -165,10 +165,13 @@ struct Atrac9DecoderSavedState {
     double prev_values[2][256]{};
 };
 
+struct Atrac9FastState;
+
 struct Atrac9DecoderState : public DecoderState {
     uint32_t config_data;
     void *decoder_handle;
     void *atrac9_info;
+    Atrac9FastState *fast_state = nullptr;
     uint32_t es_size_used;
     std::vector<uint8_t> result;
     int superframe_frame_idx;
