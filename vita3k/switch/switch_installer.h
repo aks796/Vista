@@ -73,6 +73,9 @@ std::vector<std::string> switch_port_data_folders(const std::string &vpk_path);
 // where things wait to be installed: the helpers only sort, and whatever is in
 // one is installed as if it were in install/ itself. The existing ones, install/ first.
 std::vector<std::string> switch_install_folders();
+// Staging folders plus any user-added Library scan folders that are currently
+// available (SD, plugged-in USB drives, mounted SMB shares).
+std::vector<std::string> switch_scan_folders();
 // 1: `folder` is install/ or one of its helper folders.
 bool switch_is_install_folder(const std::string &folder);
 // Makes install/ and the helper folders it does not have yet.

@@ -22,6 +22,7 @@
 #include "switch_download.h"
 #include "switch_state.h"
 #ifdef VITA3K_SWITCH32
+#include "switch_storage.h"
 #include "switch_themes.h"
 #endif
 
@@ -1369,6 +1370,34 @@ static bool folder_has_dump(const fs::path &folder, unsigned depth = 0) {
     return false;
 }
 
+// True when `folder` is a standalone Vita dump (or a dump-only bundle such as
+// app/<id> + patch/<id>) with no packages, archives, or firmware beside it.
+// Mixed folders fall through to the full folder scan so every item installs.
+static bool is_only_dump_folder(const fs::path &folder) {
+    std::error_code ec;
+    if (fs::is_regular_file(folder / "sce_sys/param.sfo", ec) && !ec)
+        return true;
+    if (!folder_has_dump(folder))
+        return false;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_ec;
+        const fs::path p = it->path();
+        const std::string fn = lower(p.filename().string());
+        if (fn.empty() || fn.starts_with(".") || fn.ends_with(".installed"))
+            continue;
+        if (it->is_regular_file(entry_ec) && !entry_ec) {
+            const std::string ext = lower(p.extension().string());
+            if (ext == ".pkg" || ext == ".vpk" || ext == ".zip" || ext == ".7z" || ext == ".vci"
+                || ext == ".pup" || fn == "libshacccg.suprx")
+                return false;
+        } else if (it->is_directory(entry_ec) && !entry_ec) {
+            if (folder_has_vpk(p) || folder_has_pkg(p))
+                return false;
+        }
+    }
+    return true;
+}
+
 // A port's data (the files of the Android game an so_loader port runs) goes to
 // ux0:data next to its .vpk: in a folder of the port's own, every folder beside
 // the .vpk; loose in install/, the folders whose name starts the .vpk's
@@ -1376,9 +1405,11 @@ static bool folder_has_dump(const fs::path &folder, unsigned depth = 0) {
 static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::path &staging_dir) {
     std::vector<fs::path> folders;
     const fs::path parent = vpk.parent_path();
-    // install/ and its helper folders are not a port's own folder.
+    // install/ and its helper folders are not a port's own folder; only a
+    // subfolder directly under staging (install/<port>/) counts as an own folder
+    // so unrelated sibling folders on USB, SMB, or custom SD paths are not copied.
     (void)staging_dir;
-    const bool own_folder = !is_staging_folder(parent);
+    const bool own_folder = !is_staging_folder(parent) && is_staging_folder(parent.parent_path());
     const std::string stem = lower(vpk.stem().string());
     std::error_code ec;
     for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
@@ -1398,13 +1429,15 @@ static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::pa
     return folders;
 }
 
-// Moves a port's data folder to ux0:data (the same card: instant), or merges it
-// into one that is already there.
+// Moves a port's data folder to ux0:data when it lives in install/ (the same
+// card: instant), or copies it without modifying sources on USB, SMB, or custom
+// user folders.
 static bool move_port_data(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &folder) {
     const fs::path destination = emuenv.vita_fs_path / "ux0/data" / folder.filename();
+    const bool staged = is_staging_folder(folder.parent_path()) || is_staging_folder(folder.parent_path().parent_path());
     std::error_code ec;
     fs::create_directories(destination.parent_path(), ec);
-    if (!fs::exists(destination, ec)) {
+    if (staged && !fs::exists(destination, ec)) {
         fs::rename(folder, destination, ec);
         if (!ec)
             return true;
@@ -1413,22 +1446,19 @@ static bool move_port_data(EmuEnvState &emuenv, InstallerUI &ui, const fs::path 
     ui.step("Copying its data");
     if (!copy_tree_with_progress(folder, destination, ui, true))
         return false;
-    fs_utils::remove_path(folder);
+    if (staged)
+        fs_utils::remove_path(folder);
     return true;
 }
 
 void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = {}) {
-    // A non-empty `target` is a single file the user picked in the launcher's SD file
-    // browser: install just that, taking its license (work.bin/.rif/.bin) from the
-    // same folder so find_pkg_zrif can place it in ux0/license. Otherwise install
-    // everything dropped in sdmc:/switch/vita3k/install.
+    // A non-empty `target` is a single file or folder picked in the Library or
+    // File Explorer. Otherwise install waiting items across all scan folders.
     std::error_code single_ec;
     const bool single = !target.empty() && fs::is_regular_file(target, single_ec) && !single_ec;
     const bool single_folder = !target.empty() && fs::is_directory(target, single_ec) && !single_ec;
-    // Where the launcher stages imports. A single target can now live outside it:
-    // the launcher installs an SD-resident archive in place rather than copying it.
     const fs::path staging_dir = fs::path(VITA3K_SWITCH_SD_DIR "install");
-    const fs::path install_dir = single ? target.parent_path() : staging_dir;
+    const fs::path install_dir = single ? target.parent_path() : (single_folder ? target : staging_dir);
 
     const bool aes_ok = aes_selftest();
     LOG_INFO("Installer AES self-test: {}", aes_ok ? "PASS" : "FAIL (crypto broken!)");
@@ -1439,7 +1469,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     }
     if (single)
         LOG_WARN("Installer target: single file '{}'", target.string());
-    if (single_folder) {
+    if (single_folder && is_only_dump_folder(target)) {
         const BundleResult result = install_dump_folders(emuenv, ui, target);
         // A dump waiting in install/ (picked in the Library) is marked like the
         // files there once it is in, so it does not wait again.
@@ -1453,16 +1483,16 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         bundle_done(ui, result);
         return;
     }
-    if (!target.empty() && !single) {
+    if (!target.empty() && !single && !single_folder) {
         ui.done("The selected file or folder is unavailable.");
         return;
     }
 
     try {
-        if (!fs::exists(install_dir))
-            fs::create_directories(install_dir);
+        if (!single && !single_folder && !fs::exists(staging_dir))
+            fs::create_directories(staging_dir);
     } catch (const std::exception &e) {
-        ui.note("Cannot access " + install_dir.string() + ": " + e.what());
+        ui.note("Cannot access " + staging_dir.string() + ": " + e.what());
     }
 
     // A zRIF typed into the launcher for the staged package, used when the package
@@ -1546,36 +1576,86 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 }
             }
         } else {
-            // install/, and its helper folders as if their contents were in install/.
-            std::vector<fs::path> scan_dirs{ install_dir };
-            for (const std::string &folder : switch_install_folders())
-                if (normalize_folder_path(folder) != normalize_folder_path(install_dir))
-                    scan_dirs.emplace_back(folder);
-            for (const fs::path &scan_dir : scan_dirs)
-            for (const auto &entry : fs::directory_iterator(scan_dir)) {
-                const std::string name = lower(entry.path().filename().string());
-                if (entry.is_regular_file())
-                    categorise(entry.path());
-                else if (!entry.is_directory() || name.starts_with(".") || name.ends_with(".installed") || is_staging_folder(entry.path()))
-                    continue;
-                else if (folder_has_vpk(entry.path())) {
-                    // A port in a folder of its own: its .vpk, and its data beside it.
-                    for (const auto &inner : fs::directory_iterator(entry.path()))
-                        if (inner.is_regular_file() && lower(inner.path().extension().string()) == ".vpk")
-                            archives.push_back(inner.path());
-                } else if (folder_has_pkg(entry.path())) {
-                    // A game in a folder of its own: its packages and its licences.
-                    game_folders.push_back(entry.path());
-                    for (const auto &inner : fs::directory_iterator(entry.path())) {
-                        if (!inner.is_regular_file())
+            // Single non-dump folder (from File Explorer) or all configured scan
+            // folders (staging + custom SD/USB/SMB folders).
+            std::vector<fs::path> scan_dirs;
+            if (single_folder) {
+                scan_dirs.push_back(target);
+            } else {
+                for (const std::string &folder : switch_scan_folders())
+                    push_unique(scan_dirs, fs::path(folder));
+            }
+            for (const fs::path &scan_dir : scan_dirs) {
+                const bool staged_dir = is_staging_folder(scan_dir);
+                if (staged_dir) {
+                    std::error_code dir_ec;
+                    for (fs::directory_iterator it(scan_dir, dir_ec), end; !dir_ec && it != end; it.increment(dir_ec)) {
+                        std::error_code entry_ec;
+                        const std::string name = lower(it->path().filename().string());
+                        if (it->is_regular_file(entry_ec) && !entry_ec)
+                            categorise(it->path());
+                        else if (!it->is_directory(entry_ec) || entry_ec || name.starts_with(".") || name.ends_with(".installed")
+                            || is_staging_folder(it->path()))
                             continue;
-                        const std::string fn = lower(inner.path().filename().string());
-                        const std::string ext = lower(inner.path().extension().string());
-                        if (ext == ".pkg" || fn == "work.bin" || ext == ".rif" || ext == ".bin")
-                            categorise(inner.path());
+                        else if (folder_has_vpk(it->path())) {
+                            std::error_code inner_ec;
+                            for (fs::directory_iterator inner(it->path(), inner_ec), iend; !inner_ec && inner != iend; inner.increment(inner_ec))
+                                if (inner->is_regular_file(entry_ec) && !entry_ec && lower(inner->path().extension().string()) == ".vpk")
+                                    push_unique(archives, inner->path());
+                        } else if (folder_has_pkg(it->path())) {
+                            game_folders.push_back(it->path());
+                            std::error_code inner_ec;
+                            for (fs::directory_iterator inner(it->path(), inner_ec), iend; !inner_ec && inner != iend; inner.increment(inner_ec)) {
+                                if (!inner->is_regular_file(entry_ec) || entry_ec)
+                                    continue;
+                                const std::string fn = lower(inner->path().filename().string());
+                                const std::string ext = lower(inner->path().extension().string());
+                                if (ext == ".pkg" || fn == "work.bin" || ext == ".rif" || ext == ".bin")
+                                    categorise(inner->path());
+                            }
+                        } else if (folder_has_dump(it->path())) {
+                            dump_folders.push_back(it->path());
+                        }
                     }
-                } else if (folder_has_dump(entry.path())) {
-                    dump_folders.push_back(entry.path());
+                    continue;
+                }
+
+                // Custom scan folder or File Explorer target: bounded BFS up to
+                // depth 2 (matching LibraryWorker) with a per-folder cap.
+                constexpr unsigned MAX_CUSTOM_DEPTH = 2;
+                constexpr size_t MAX_CUSTOM_DIRS = 256;
+                std::vector<std::pair<fs::path, unsigned>> queue;
+                queue.push_back({ scan_dir, 0 });
+                size_t visited_dirs = 0;
+                for (size_t qi = 0; qi < queue.size() && visited_dirs < MAX_CUSTOM_DIRS; ++qi) {
+                    const fs::path cur = queue[qi].first;
+                    const unsigned depth = queue[qi].second;
+                    visited_dirs++;
+                    std::error_code sfo_ec;
+                    if (fs::is_regular_file(cur / "sce_sys/param.sfo", sfo_ec) && !sfo_ec) {
+                        push_unique(dump_folders, cur);
+                        continue;
+                    }
+                    std::error_code dir_ec;
+                    for (fs::directory_iterator it(cur, dir_ec), end; !dir_ec && it != end; it.increment(dir_ec)) {
+                        std::error_code entry_ec, link_ec;
+                        const fs::path p = it->path();
+                        const std::string name = lower(p.filename().string());
+                        if (it->is_regular_file(entry_ec) && !entry_ec) {
+                            categorise(p);
+                        } else if (depth < MAX_CUSTOM_DEPTH && it->is_directory(entry_ec) && !entry_ec && !it->is_symlink(link_ec)
+                            && !name.empty() && !name.starts_with(".") && !name.ends_with(".installed")
+                            && name != "$recycle.bin" && name != "system volume information"
+                            && name != "nintendo" && name != "atmosphere" && name != "bootloader" && name != "emummc"
+                            && name != "sce_sys" && name != "sce_module" && name != "sce_pfs"
+                            && name != "ux0" && name != "vita" && !is_staging_folder(p)) {
+                            std::error_code sub_sfo_ec;
+                            if (fs::is_regular_file(p / "sce_sys/param.sfo", sub_sfo_ec) && !sub_sfo_ec)
+                                push_unique(dump_folders, p);
+                            else if (queue.size() < MAX_CUSTOM_DIRS)
+                                queue.push_back({ p, depth + 1 });
+                        }
+                    }
                 }
             }
         }
@@ -1762,15 +1842,22 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         return is_staging_folder(p.parent_path())
             || std::find(game_folders.begin(), game_folders.end(), p.parent_path()) != game_folders.end();
     };
-    // A file picked from the Library sits in install/ too: it is marked like the
-    // others, so it does not wait there again.
-    const auto mark_done = [single, &is_staged](const fs::path &p) -> fs::path {
-        if (single && !is_staged(p))
+    // Only files inside Vista's staging folder (install/ or its helper/game
+    // subfolders) are marked .installed or offered for deletion. Files on USB,
+    // SMB, or custom user scan folders are never modified.
+    const auto mark_done = [&is_staged](const fs::path &p) -> fs::path {
+        if (!is_staged(p))
             return p;
         const fs::path dst = p.string() + ".installed";
         std::error_code ec;
         fs::rename(p, dst, ec);
         return ec ? p : dst;
+    };
+    const auto app_already_installed = [&emuenv](const std::string &title_id) {
+        if (title_id.empty())
+            return false;
+        std::error_code ec;
+        return fs::is_regular_file(emuenv.vita_fs_path / "ux0/app" / title_id / "sce_sys/param.sfo", ec) && !ec;
     };
 
     // Each step is wrapped so a single failure (e.g. a license that is already
@@ -1918,6 +2005,14 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 if (!pkg_info.app_title_id.empty())
                     detail = pkg_info.app_title_id;
                 icons = app_icons(emuenv, pkg_info.app_title_id);
+                // During "Install all", skip base games already installed from
+                // non-staging folders (USB/SMB/custom SD) since they aren't renamed.
+                if (target.empty() && !is_staged(pkg) && !pkg_info.app_category.contains("gp")
+                    && pkg_info.app_category != "ac" && pkg_info.app_category != "theme"
+                    && app_already_installed(pkg_info.app_title_id)) {
+                    LOG_INFO("Installer: skipping already-installed external package '{}' ({})", pkg.filename().string(), pkg_info.app_title_id);
+                    return;
+                }
             }
             ui.item(kind, title, detail, icons);
             ui.step("Unpacking");
@@ -2012,6 +2107,18 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // One archive can hold several of them - a game plus its patch and DLC - so
     // report each installed content by name rather than as a single bar.
     const auto install_one_archive = [&](const fs::path &archive) {
+        // During "Install all", skip base archives already installed from
+        // read-only/custom scan folders so they are not extracted on every run.
+        if (target.empty() && !is_staged(archive)) {
+            const std::string ext_chk = lower(archive.extension().string());
+            if (ext_chk != ".vci" && !archive_only_patches(archive)) {
+                const ArchiveLook chk = archive_look(archive, emuenv.cfg.sys_lang);
+                if (!chk.title_id.empty() && app_already_installed(chk.title_id)) {
+                    LOG_INFO("Installer: skipping already-installed external archive '{}' ({})", archive.filename().string(), chk.title_id);
+                    return;
+                }
+            }
+        }
         {
             const std::string extension = lower(archive.extension().string());
             ArchiveLook look = extension != ".vci" ? archive_look(archive, emuenv.cfg.sys_lang) : ArchiveLook{};
@@ -2165,6 +2272,17 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // Dumped games' folders (an update in one needs its game first, and a folder
     // puts its own games before its updates).
     for (const auto &folder : dump_folders) {
+        if (target.empty() && !is_staging_folder(folder.parent_path())) {
+            const fs::path sfo_path = folder / "sce_sys/param.sfo";
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            if (fs_utils::read_data(sfo_path, param) && sfo::get_param_info(info, param, emuenv.cfg.sys_lang)
+                && !info.app_category.contains("gp") && info.app_category != "ac"
+                && app_already_installed(info.app_title_id)) {
+                LOG_INFO("Installer: skipping already-installed external dump '{}' ({})", folder.string(), info.app_title_id);
+                continue;
+            }
+        }
         const BundleResult result = install_dump_folders(emuenv, ui, folder);
         if (result.quit)
             break;
@@ -2173,7 +2291,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         if (!result.problem.empty()) {
             ui.note(result.problem);
             items_failed++;
-        } else if (result.failed == 0 && result.installed > 0) {
+        } else if (result.failed == 0 && result.installed > 0 && is_staging_folder(folder.parent_path()) && !is_staging_folder(folder)) {
             std::error_code ec;
             fs::rename(folder, folder.string() + ".installed", ec);
             if (ec)
@@ -2378,6 +2496,20 @@ std::vector<std::string> switch_install_folders() {
         if (it->is_directory(inner) && !it->is_symlink(inner) && is_staging_folder(it->path()))
             folders.push_back(it->path().string());
     }
+    return folders;
+}
+
+std::vector<std::string> switch_scan_folders() {
+    std::vector<std::string> folders = switch_install_folders();
+#ifdef VITA3K_SWITCH32
+    for (const std::string &custom : switch_storage::resolved_scan_folders()) {
+        const fs::path norm = normalize_folder_path(custom);
+        const bool dup = std::any_of(folders.begin(), folders.end(),
+            [&](const std::string &existing) { return normalize_folder_path(existing) == norm; });
+        if (!dup)
+            folders.push_back(custom);
+    }
+#endif
     return folders;
 }
 
