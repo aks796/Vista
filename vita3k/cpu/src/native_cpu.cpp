@@ -23,6 +23,7 @@
 
 #include <switch.h>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 
@@ -454,5 +455,188 @@ size_t native_patch_tls_reads(uint8_t *code, size_t size) {
             patched++;
         }
     }
+    return patched;
+}
+
+// Many Vita games compiled for ARMv7 Cortex-A9 implement spinlocks and atomics
+// using bare LDREX*/STREX* pairs without DMB. On ARMv8 Cortex-A57, bare
+// exclusives are relaxed and out-of-order loads/stores can reorder across the
+// lock. Upgrading paired LDREX*/STREX* (with matching base register and no
+// nearby DMB) to ARMv8 AArch32 LDAEX*/STLEX* restores acquire/release ordering
+// in place without changing instruction sizes.
+size_t native_patch_exclusives(uint8_t *code, size_t size) {
+    size_t patched = 0;
+
+    const auto read_u16 = [&](size_t off) {
+        uint16_t v;
+        std::memcpy(&v, code + off, sizeof(v));
+        return v;
+    };
+    const auto write_u16 = [&](size_t off, uint16_t v) {
+        std::memcpy(code + off, &v, sizeof(v));
+    };
+    const auto read_u32 = [&](size_t off) {
+        uint32_t v;
+        std::memcpy(&v, code + off, sizeof(v));
+        return v;
+    };
+    const auto write_u32 = [&](size_t off, uint32_t v) {
+        std::memcpy(code + off, &v, sizeof(v));
+    };
+
+    const auto has_arm_dmb = [&](size_t from, size_t to) {
+        const size_t start = (from >= 16) ? (from - 16) : 0;
+        const size_t end = std::min(size - 4, to + 16);
+        for (size_t o = start; o <= end; o += 4) {
+            if ((read_u32(o) & 0xFFFFFFF0u) == 0xF57FF050u)
+                return true;
+        }
+        return false;
+    };
+
+    const auto has_thumb_dmb = [&](size_t from, size_t to) {
+        const size_t start = (from >= 16) ? (from - 16) : 0;
+        const size_t end = std::min(size - 4, to + 16);
+        for (size_t o = start; o <= end; o += 2) {
+            if (read_u16(o) == 0xF3BFu && (read_u16(o + 2) & 0xFFF0u) == 0x8F50u)
+                return true;
+        }
+        return false;
+    };
+
+    // Thumb-2 LDAEX*/STLEX* are UNPREDICTABLE inside an IT block.
+    const auto near_thumb_it = [&](size_t off) {
+        for (size_t back : { size_t(2), size_t(4), size_t(6) }) {
+            if (off >= back) {
+                const uint16_t prev = read_u16(off - back);
+                if ((prev & 0xFF00u) == 0xBF00u && (prev & 0x000Fu) != 0)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    // ARM: word-aligned LDREX{,B,H,D} / STREX{,B,H,D} pairs.
+    for (size_t off = 0; off + 4 <= size; off += 4) {
+        const uint32_t insn = read_u32(off);
+        if ((insn & 0x0F900FFFu) != 0x01900F9Fu || (insn >> 28) == 0xFu)
+            continue;
+        const uint32_t rn = (insn >> 16) & 0xFu;
+        const uint32_t rt = (insn >> 12) & 0xFu;
+        const bool is_double = ((insn >> 21) & 3u) == 1u;
+        if (rn == 15u || rt == 15u || (is_double && ((rt & 1u) != 0 || rt == 14u)))
+            continue;
+        const uint32_t store_prefix = ((insn & 0xFFF00000u) - 0x00100000u) | 0x00000F90u;
+        const size_t limit = std::min(off + 36, size - 4);
+        for (size_t off2 = off + 4; off2 <= limit; off2 += 4) {
+            const uint32_t insn2 = read_u32(off2);
+            if ((insn2 & 0xFFFF0FF0u) != store_prefix)
+                continue;
+            const uint32_t rd = (insn2 >> 12) & 0xFu;
+            const uint32_t st = insn2 & 0xFu;
+            if (rd == 15u || st == 15u || rd == rn || rd == st)
+                continue;
+            if (is_double && ((st & 1u) != 0 || st == 14u || rd == st + 1u))
+                continue;
+            if (!has_arm_dmb(off, off2)) {
+                write_u32(off, insn & ~0x100u);
+                write_u32(off2, insn2 & ~0x100u);
+                patched++;
+            }
+            break;
+        }
+    }
+
+    // Thumb-2: halfword-aligned LDREX{,B,H,D} / STREX{,B,H,D} pairs.
+    for (size_t off = 0; off + 4 <= size; off += 2) {
+        const uint16_t hw1 = read_u16(off);
+        const uint16_t hw2 = read_u16(off + 2);
+
+        // Word: LDREX Rt, [Rn, #0]
+        if ((hw1 & 0xFFF0u) == 0xE850u && (hw2 & 0x0FFFu) == 0x0F00u) {
+            const uint16_t rn = hw1 & 0xFu;
+            const uint16_t rt = (hw2 >> 12) & 0xFu;
+            if (rn == 15u || rt == 15u || near_thumb_it(off))
+                continue;
+            const size_t limit = std::min(off + 36, size - 4);
+            for (size_t off2 = off + 4; off2 <= limit; off2 += 2) {
+                const uint16_t s1 = read_u16(off2);
+                const uint16_t s2 = read_u16(off2 + 2);
+                if ((s1 & 0xFFF0u) != 0xE840u || (s1 & 0xFu) != rn || (s2 & 0x00FFu) != 0)
+                    continue;
+                const uint16_t st = (s2 >> 12) & 0xFu;
+                const uint16_t sd = (s2 >> 8) & 0xFu;
+                if (st == 15u || sd == 15u || sd == rn || sd == st || near_thumb_it(off2))
+                    continue;
+                if (!has_thumb_dmb(off, off2)) {
+                    write_u16(off, hw1 | 0x0080u);
+                    write_u16(off + 2, static_cast<uint16_t>((hw2 & 0xF000u) | 0x0FEFu));
+                    write_u16(off2, s1 | 0x0080u);
+                    write_u16(off2 + 2, static_cast<uint16_t>((s2 & 0xF000u) | 0x0FE0u | sd));
+                    patched++;
+                    off += 2;
+                }
+                break;
+            }
+            continue;
+        }
+
+        // Byte / Halfword: LDREXB / LDREXH Rt, [Rn]
+        if ((hw1 & 0xFFF0u) == 0xE8D0u && ((hw2 & 0x0FFFu) == 0x0F4Fu || (hw2 & 0x0FFFu) == 0x0F5Fu)) {
+            const uint16_t rn = hw1 & 0xFu;
+            const uint16_t rt = (hw2 >> 12) & 0xFu;
+            const uint16_t sub = hw2 & 0x0FF0u;
+            if (rn == 15u || rt == 15u || near_thumb_it(off))
+                continue;
+            const size_t limit = std::min(off + 36, size - 4);
+            for (size_t off2 = off + 4; off2 <= limit; off2 += 2) {
+                const uint16_t s1 = read_u16(off2);
+                const uint16_t s2 = read_u16(off2 + 2);
+                if ((s1 & 0xFFF0u) != 0xE8C0u || (s1 & 0xFu) != rn || (s2 & 0x0FF0u) != sub)
+                    continue;
+                const uint16_t st = (s2 >> 12) & 0xFu;
+                const uint16_t sd = s2 & 0xFu;
+                if (st == 15u || sd == 15u || sd == rn || sd == st || near_thumb_it(off2))
+                    continue;
+                if (!has_thumb_dmb(off, off2)) {
+                    write_u16(off + 2, hw2 | 0x0080u);
+                    write_u16(off2 + 2, s2 | 0x0080u);
+                    patched++;
+                    off += 2;
+                }
+                break;
+            }
+            continue;
+        }
+
+        // Doubleword: LDREXD Rt, Rt2, [Rn]
+        if ((hw1 & 0xFFF0u) == 0xE8D0u && (hw2 & 0x00FFu) == 0x007Fu) {
+            const uint16_t rn = hw1 & 0xFu;
+            const uint16_t rt = (hw2 >> 12) & 0xFu;
+            const uint16_t rt2 = (hw2 >> 8) & 0xFu;
+            if (rn == 15u || rt == 15u || rt2 == 15u || rt == rt2 || near_thumb_it(off))
+                continue;
+            const size_t limit = std::min(off + 36, size - 4);
+            for (size_t off2 = off + 4; off2 <= limit; off2 += 2) {
+                const uint16_t s1 = read_u16(off2);
+                const uint16_t s2 = read_u16(off2 + 2);
+                if ((s1 & 0xFFF0u) != 0xE8C0u || (s1 & 0xFu) != rn || (s2 & 0x00F0u) != 0x0070u)
+                    continue;
+                const uint16_t st = (s2 >> 12) & 0xFu;
+                const uint16_t st2 = (s2 >> 8) & 0xFu;
+                const uint16_t sd = s2 & 0xFu;
+                if (st == 15u || st2 == 15u || sd == 15u || st == st2 || sd == rn || sd == st || sd == st2 || near_thumb_it(off2))
+                    continue;
+                if (!has_thumb_dmb(off, off2)) {
+                    write_u16(off + 2, hw2 | 0x0080u);
+                    write_u16(off2 + 2, s2 | 0x0080u);
+                    patched++;
+                    off += 2;
+                }
+                break;
+            }
+        }
+    }
+
     return patched;
 }

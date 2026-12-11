@@ -36,5 +36,8 @@ std::span<const uint32_t> native_import_code(uint32_t nid);
 // Turns the guest's reads of its TLS register into reads of the one native
 // execution loads for it; returns how many were rewritten.
 std::size_t native_patch_tls_reads(uint8_t *code, std::size_t size);
+// Upgrades bare ARMv7 LDREX*/STREX* pairs (without a nearby DMB) to ARMv8
+// AArch32 acquire/release LDAEX*/STLEX* pairs; returns how many pairs were rewritten.
+std::size_t native_patch_exclusives(uint8_t *code, std::size_t size);
 
 #endif

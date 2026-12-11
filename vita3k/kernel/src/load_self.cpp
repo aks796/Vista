@@ -1148,13 +1148,15 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
             continue;
         if (segments[index].p_flags & 2 /* PF_W */)
             LOG_WARN("{}: segment {} is writable and executable; only executable here", self_path, index);
-        const size_t tls_reads = native_patch_tls_reads(Ptr<uint8_t>(segment.addr).get(mem), std::min<size_t>(segments[index].p_filesz, segment.size));
+        const size_t code_bytes = std::min<size_t>(segments[index].p_filesz, segment.size);
+        const size_t tls_reads = native_patch_tls_reads(Ptr<uint8_t>(segment.addr).get(mem), code_bytes);
+        const size_t exclusives = native_patch_exclusives(Ptr<uint8_t>(segment.addr).get(mem), code_bytes);
         if (!set_guest_code_executable(mem, segment.addr, segment.size)) {
             LOG_CRITICAL("{}: could not make segment {} executable", self_path, index);
             return -1;
         }
-        LOG_INFO("{}: segment {} executable at {} (+{}), {} TLS register reads redirected", self_path, index,
-            log_hex(segment.addr), log_hex(segment.size), tls_reads);
+        LOG_INFO("{}: segment {} executable at {} (+{}), {} TLS register reads redirected, {} exclusive pairs ordered", self_path, index,
+            log_hex(segment.addr), log_hex(segment.size), tls_reads, exclusives);
     }
 #endif
 
