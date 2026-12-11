@@ -71,6 +71,11 @@ public:
     float draw(std::string_view text, float x, float y, float size, Color color, Align align = Align::left,
         bool bold = false, float max_width = 0.f);
     float measure(std::string_view text, float size, bool bold = false);
+    // Same as draw()/measure(), without looking up text in the translation
+    // table (for real file/folder names, paths, and user-provided labels).
+    float draw_raw(std::string_view text, float x, float y, float size, Color color, Align align = Align::left,
+        bool bold = false, float max_width = 0.f);
+    float measure_raw(std::string_view text, float size, bool bold = false);
     // Text already in the screen's language in lines no wider than width: broken
     // between words, and between Chinese or Japanese characters (those languages
     // have no spaces; one that closes, such as 、 or 。, stays with the one before).

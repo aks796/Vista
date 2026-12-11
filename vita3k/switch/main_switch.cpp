@@ -95,6 +95,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cerrno>
+#include <condition_variable>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -115,6 +116,7 @@
 #include "switch_download.h"
 #include "switch_forwarder.h"
 #include "switch_griddb.h"
+#include "switch_storage.h"
 #include "switch_store.h"
 #include "switch_update.h"
 #include "switch_themes.h"
@@ -997,15 +999,33 @@ std::string library_kind(const std::string &category, bool homebrew) {
     return homebrew ? "Homebrew" : "Game";
 }
 
+// Folder names that should never be recursively traversed when scanning custom
+// user folders (OS metadata, Switch CFW/NAND trees, and Vita runtime dirs).
+bool is_skipped_scan_dir(const std::string &lower_name) {
+    return lower_name.empty() || lower_name.starts_with(".") || lower_name.ends_with(".installed")
+        || lower_name == "$recycle.bin" || lower_name == "system volume information"
+        || lower_name == "nintendo" || lower_name == "atmosphere" || lower_name == "bootloader"
+        || lower_name == "emummc" || lower_name == "sce_sys" || lower_name == "sce_module"
+        || lower_name == "sce_pfs" || lower_name == "ux0" || lower_name == "vita";
+}
+
 // A game dumped as its folders (NoNpDrm, FAGDec), waiting in install/ unzipped:
 // the shallowest folder in it with a param.sfo (the game's own before an
-// update's or add-on's at the same depth), down to three folders; empty when
-// there is none.
-fs::path dump_content(const fs::path &root) {
+// update's or add-on's at the same depth), down to `max_depth` folders; empty
+// when there is none. Bounded and cancellable so huge USB/SMB trees cannot hang.
+fs::path dump_content(const fs::path &root, unsigned max_depth = 2, const std::atomic<bool> *abort1 = nullptr,
+    const std::atomic<bool> *abort2 = nullptr) {
+    const auto stopped = [&]() {
+        return (abort1 && abort1->load(std::memory_order_acquire)) || (abort2 && abort2->load(std::memory_order_acquire));
+    };
     std::vector<fs::path> level{ root };
-    for (unsigned depth = 0; depth <= 3 && !level.empty(); depth++) {
+    size_t visited = 0;
+    constexpr size_t MAX_DIRS = 64;
+    for (unsigned depth = 0; depth <= max_depth && !level.empty(); depth++) {
         fs::path found;
         for (const fs::path &folder : level) {
+            if (stopped())
+                return {};
             std::error_code error;
             if (!fs::is_regular_file(folder / "sce_sys/param.sfo", error))
                 continue;
@@ -1020,13 +1040,23 @@ fs::path dump_content(const fs::path &root) {
         }
         if (!found.empty())
             return found;
+        if (depth == max_depth)
+            break;
         std::vector<fs::path> next;
         for (const fs::path &folder : level) {
+            if (stopped() || visited >= MAX_DIRS)
+                return {};
             std::error_code error;
             for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                if (stopped() || visited >= MAX_DIRS)
+                    return {};
                 std::error_code inner;
-                if (!it->path().filename().string().starts_with(".") && !it->is_symlink(inner) && it->is_directory(inner))
+                std::string name = it->path().filename().string();
+                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (!is_skipped_scan_dir(name) && !it->is_symlink(inner) && it->is_directory(inner)) {
                     next.push_back(it->path());
+                    visited++;
+                }
             }
         }
         level.swap(next);
@@ -1304,19 +1334,33 @@ class LibraryWorker {
 public:
     LibraryWorker(EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
         : m_emuenv(emuenv)
-        , m_app_paths(std::move(app_paths)) {}
+        , m_app_paths(std::move(app_paths)) {
+        m_thread = std::thread([this] { worker_loop(); });
+    }
 
     ~LibraryWorker() {
-        m_stop = true;
+        {
+            const std::lock_guard<std::mutex> lock(m_work_mutex);
+            m_stop.store(true, std::memory_order_release);
+            m_abort_scan.store(true, std::memory_order_release);
+        }
+        m_work_cv.notify_all();
         if (m_thread.joinable())
             m_thread.join();
     }
 
+    // Never blocks the UI thread: cancels any in-flight scan and queues a fresh one.
     void scan() {
-        start([this] {
-            switch_use_background_storage();
-            run_scan();
-        });
+        {
+            const std::lock_guard<std::mutex> lock(m_work_mutex);
+            m_abort_scan.store(true, std::memory_order_release);
+            m_scan_pending = true;
+        }
+        m_work_cv.notify_one();
+    }
+
+    void abort_scan() {
+        m_abort_scan.store(true, std::memory_order_release);
     }
 
     bool take(vfe::Library &out) {
@@ -1337,18 +1381,14 @@ public:
             m_progress = -1.f;
             m_progress_label.clear();
         }
-        start([this, job, target] {
-            bool ok = false;
-            try {
-                ok = run_job(job, target);
-            } catch (const std::exception &error) {
-                LOG_ERROR("Library: {} failed: {}", target, error.what());
-            }
-            if (job == vfe::Job::delete_game && ok)
-                m_app_paths.erase(target);
-            m_job_ok = ok;
-            m_job_done = true;
-        });
+        {
+            const std::lock_guard<std::mutex> lock(m_work_mutex);
+            m_abort_scan.store(true, std::memory_order_release);
+            m_pending_job = job;
+            m_pending_target = target;
+            m_job_pending = true;
+        }
+        m_work_cv.notify_one();
         return true;
     }
 
@@ -1380,13 +1420,50 @@ public:
     }
 
 private:
-    template <typename Work>
-    void start(Work work) {
-        m_stop = true;
-        if (m_thread.joinable())
-            m_thread.join();
-        m_stop = false;
-        m_thread = std::thread(std::move(work));
+    bool scan_cancelled() const {
+        return m_stop.load(std::memory_order_acquire) || m_abort_scan.load(std::memory_order_acquire);
+    }
+
+    void worker_loop() {
+        switch_use_background_storage();
+        for (;;) {
+            bool do_job = false;
+            bool do_scan = false;
+            vfe::Job job = vfe::Job::delete_game;
+            std::string target;
+            {
+                std::unique_lock<std::mutex> lock(m_work_mutex);
+                m_work_cv.wait(lock, [this] { return m_stop.load(std::memory_order_acquire) || m_job_pending || m_scan_pending; });
+                if (m_stop.load(std::memory_order_acquire))
+                    return;
+                if (m_job_pending) {
+                    do_job = true;
+                    job = m_pending_job;
+                    target = std::move(m_pending_target);
+                    m_job_pending = false;
+                } else if (m_scan_pending) {
+                    do_scan = true;
+                    m_scan_pending = false;
+                    m_abort_scan.store(false, std::memory_order_release);
+                }
+            }
+            if (do_job) {
+                bool ok = false;
+                try {
+                    ok = run_job(job, target);
+                } catch (const std::exception &error) {
+                    LOG_ERROR("Library: {} failed: {}", target, error.what());
+                }
+                if (job == vfe::Job::delete_game && ok) {
+                    m_app_paths.erase(target);
+                    m_cached_sizes.erase(target);
+                }
+                m_job_ok = ok;
+                m_job_done = true;
+            } else if (do_scan) {
+                run_scan();
+            }
+        }
     }
 
     void publish(const vfe::Library &library) {
@@ -1773,70 +1850,148 @@ private:
             library.total_bytes = space.capacity;
         }
 
-        // What waits in the install folder and its helper folders (Games,
-        // Homebrew, Themes, System software), by name; its licences first.
+        // What waits in the install folder, its helper folders, and any
+        // currently mounted user-added scan folders (SD, USB, SMB).
+        // Custom scan folders recurse up to depth 2 (folder -> sub -> sub/sub)
+        // with a per-folder cap so huge USB/SMB trees can never stall scanning.
         std::vector<fs::path> files;
+        std::vector<fs::path> dumps;
         std::set<std::string> licences;
-        const std::vector<std::string> install_folders = switch_install_folders();
-        for (const std::string &dir : install_folders)
-        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
-            if (!it->is_regular_file(error))
-                continue;
-            const fs::path &path = it->path();
-            std::string name = path.filename().string();
-            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (name.starts_with("._"))
-                continue;
-            if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
-                if (const std::string id = licence_content_id(path); !id.empty())
-                    licences.insert(id);
+        std::set<std::string> seen_paths;
+        const auto add_file_unique = [&](const fs::path &p) {
+            if (seen_paths.insert(p.string()).second)
+                files.push_back(p);
+        };
+        const auto add_dump_unique = [&](const fs::path &p) {
+            if (seen_paths.insert(p.string()).second)
+                dumps.push_back(p);
+        };
+        const std::vector<std::string> scan_folders = switch_scan_folders();
+        for (const std::string &dir : scan_folders) {
+            if (scan_cancelled())
+                return;
+            const bool is_staging = switch_is_install_folder(dir);
+            if (is_staging) {
+                error.clear();
+                for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+                    if (scan_cancelled())
+                        return;
+                    std::error_code entry_ec;
+                    if (!it->is_regular_file(entry_ec) || entry_ec)
+                        continue;
+                    const fs::path &path = it->path();
+                    std::string name = path.filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (name.starts_with("._"))
+                        continue;
+                    if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
+                        if (const std::string id = licence_content_id(path); !id.empty())
+                            licences.insert(id);
+                        continue;
+                    }
+                    if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
+                        || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx")
+                        add_file_unique(path);
+                }
+                error.clear();
+                for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+                    if (scan_cancelled())
+                        return;
+                    std::string name = it->path().filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    std::error_code entry_ec, link_error;
+                    if (!it->is_directory(entry_ec) || entry_ec || it->is_symlink(link_error) || is_skipped_scan_dir(name)
+                        || switch_is_install_folder(it->path().string()))
+                        continue;
+                    bool packaged = false;
+                    std::error_code inner_error;
+                    for (fs::directory_iterator inner(it->path(), inner_error), inner_end; !inner_error && inner != inner_end; inner.increment(inner_error)) {
+                        if (scan_cancelled())
+                            return;
+                        std::string leaf = inner->path().filename().string();
+                        std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (!inner->is_regular_file(entry_ec) || entry_ec || leaf.starts_with("._"))
+                            continue;
+                        if (leaf.ends_with(".vpk") || leaf.ends_with(".pkg")) {
+                            add_file_unique(inner->path());
+                            packaged = true;
+                        } else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
+                            if (const std::string id = licence_content_id(inner->path()); !id.empty())
+                                licences.insert(id);
+                        }
+                    }
+                    if (!packaged && !dump_content(it->path(), 2, &m_stop, &m_abort_scan).empty())
+                        add_dump_unique(it->path());
+                }
                 continue;
             }
-            if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
-                || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx")
-                files.push_back(path);
-        }
-        // A port in a folder of its own: its .vpk (its data goes with it). A game
-        // in a folder of its own: its .pkg files, with their licences.
-        // A game dumped as its folders (NoNpDrm, FAGDec), not zipped: the folder.
-        std::vector<fs::path> dumps;
-        for (const std::string &dir : install_folders) {
-        error.clear();
-        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
-            std::string name = it->path().filename().string();
-            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            std::error_code link_error;
-            if (!it->is_directory(error) || it->is_symlink(link_error) || name.starts_with(".") || name.ends_with(".installed")
-                || switch_is_install_folder(it->path().string()))
-                continue;
-            bool packaged = false;
-            std::error_code inner_error;
-            for (fs::directory_iterator inner(it->path(), inner_error), inner_end; !inner_error && inner != inner_end; inner.increment(inner_error)) {
-                std::string leaf = inner->path().filename().string();
-                std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (!inner->is_regular_file(inner_error) || leaf.starts_with("._"))
-                    continue;
-                if (leaf.ends_with(".vpk") || leaf.ends_with(".pkg")) {
-                    files.push_back(inner->path());
-                    packaged = true;
-                } else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
-                    if (const std::string id = licence_content_id(inner->path()); !id.empty())
-                        licences.insert(id);
+
+            // Custom scan folder (SD, USB, or SMB): bounded BFS up to depth 2.
+            constexpr unsigned MAX_CUSTOM_DEPTH = 2;
+            constexpr size_t MAX_CUSTOM_DIRS = 256;
+            constexpr size_t MAX_CUSTOM_ITEMS = 256;
+            std::vector<std::pair<fs::path, unsigned>> queue;
+            queue.push_back({ fs::path(dir), 0 });
+            size_t visited_dirs = 0;
+            size_t found_items = 0;
+            for (size_t qi = 0; qi < queue.size() && visited_dirs < MAX_CUSTOM_DIRS && found_items < MAX_CUSTOM_ITEMS; ++qi) {
+                if (scan_cancelled())
+                    return;
+                const fs::path cur = queue[qi].first;
+                const unsigned depth = queue[qi].second;
+                visited_dirs++;
+
+                std::error_code sfo_ec;
+                if (fs::is_regular_file(cur / "sce_sys/param.sfo", sfo_ec) && !sfo_ec) {
+                    add_dump_unique(cur);
+                    found_items++;
+                    continue; // never recurse inside a game dump
+                }
+
+                std::error_code dir_ec;
+                for (fs::directory_iterator it(cur, dir_ec), end; !dir_ec && it != end; it.increment(dir_ec)) {
+                    if (scan_cancelled() || found_items >= MAX_CUSTOM_ITEMS)
+                        return;
+                    const fs::path p = it->path();
+                    std::string name = p.filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    std::error_code entry_ec, link_ec;
+                    if (it->is_regular_file(entry_ec) && !entry_ec) {
+                        if (name.starts_with("._"))
+                            continue;
+                        if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
+                            if (const std::string id = licence_content_id(p); !id.empty())
+                                licences.insert(id);
+                        } else if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
+                            || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx") {
+                            add_file_unique(p);
+                            found_items++;
+                        }
+                    } else if (depth < MAX_CUSTOM_DEPTH && it->is_directory(entry_ec) && !entry_ec && !it->is_symlink(link_ec)
+                        && !is_skipped_scan_dir(name) && !switch_is_install_folder(p.string())) {
+                        std::error_code sub_sfo_ec;
+                        if (fs::is_regular_file(p / "sce_sys/param.sfo", sub_sfo_ec) && !sub_sfo_ec) {
+                            add_dump_unique(p);
+                            found_items++;
+                        } else if (queue.size() < MAX_CUSTOM_DIRS) {
+                            queue.push_back({ p, depth + 1 });
+                        }
+                    }
                 }
             }
-            if (!packaged && !dump_content(it->path()).empty())
-                dumps.push_back(it->path());
-        }
         }
         error.clear();
         std::sort(files.begin(), files.end());
         for (const fs::path &path : files) {
-            if (m_stop)
+            if (scan_cancelled())
                 return;
             vfe::LibraryItem item;
             item.path = path.string();
             item.title = path.stem().string();
             item.size = fs::file_size(path, error);
+            item.source = switch_storage::source_badge_for_path(item.path);
+            item.can_delete = switch_is_install_folder(path.parent_path().string())
+                || switch_is_install_folder(path.parent_path().parent_path().string());
             std::string extension = path.extension().string();
             std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (extension == ".pkg") {
@@ -1874,12 +2029,14 @@ private:
                             installed.append(buffer, n);
                         std::fclose(file);
                         if (installed == theme.xml) {
-                            std::error_code renamed;
-                            fs::rename(path, path.string() + ".installed", renamed);
-                            LOG_INFO("Library: the theme {} in {} is installed already (ux0/theme/{}){}", theme.title, path.string(), theme.id,
-                                renamed ? ", but it could not be marked: " + renamed.message() : "; marked .installed");
-                            if (!renamed)
-                                continue;
+                            if (switch_is_install_folder(path.parent_path().string())) {
+                                std::error_code renamed;
+                                fs::rename(path, path.string() + ".installed", renamed);
+                                LOG_INFO("Library: the theme {} in {} is installed already (ux0/theme/{}){}", theme.title, path.string(), theme.id,
+                                    renamed ? ", but it could not be marked: " + renamed.message() : "; marked .installed");
+                                if (!renamed)
+                                    continue;
+                            }
                         }
                         item.note = "Installed already";
                     }
@@ -1894,14 +2051,18 @@ private:
         }
         std::sort(dumps.begin(), dumps.end());
         for (const fs::path &folder : dumps) {
-            if (m_stop)
+            if (scan_cancelled())
                 return;
-            const fs::path content = dump_content(folder);
+            const fs::path content = dump_content(folder, 2, &m_stop, &m_abort_scan);
+            if (content.empty())
+                continue;
             vfe::LibraryItem item;
             item.path = folder.string();
             item.title = folder.filename().string();
             item.kind = "Game";
             item.folder = true;
+            item.source = switch_storage::source_badge_for_path(item.path);
+            item.can_delete = switch_is_install_folder(folder.parent_path().string()) && !switch_is_install_folder(item.path);
             vfs::FileBuffer param;
             sfo::SfoAppInfo info;
             if (fs_utils::read_data(content / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang)) {
@@ -1922,7 +2083,8 @@ private:
             } else if (item.kind == "Game" && app_installed(item.title_id)) {
                 item.note = "Installed already";
             }
-            item.size = folder_size(folder, m_stop);
+            // Skip recursive folder_size on SMB dumps to avoid thousands of network round-trips.
+            item.size = switch_storage::is_smb_path(folder.string()) ? 0 : folder_size(folder, m_abort_scan);
             library.pending.push_back(std::move(item));
         }
         // Sony's shader compiler, when it is not there and no copy waits here:
@@ -1941,29 +2103,42 @@ private:
             library.pending.push_back(std::move(item));
         }
         error.clear();
-        publish(library);
-
-        // Then how much each installed game takes: its folder and its add-ons.
-        for (const auto &[title_id, app_path] : m_app_paths) {
-            if (m_stop)
-                return;
-            library.sizes[title_id] = folder_size(m_emuenv.vita_fs_path / "ux0/app" / app_path, m_stop)
-                + folder_size(m_emuenv.vita_fs_path / "ux0/addcont" / title_id, m_stop);
+        if (m_cached_sizes_known) {
+            library.sizes = m_cached_sizes;
+            library.sizes_known = true;
         }
-        if (m_stop)
-            return;
-        library.sizes_known = true;
         publish(library);
 
-        const bool pc_list = !m_stop && refresh_compat();
-        const bool own_list = !m_stop && refresh_switch_compat();
-        if (pc_list || own_list) {
-            fill_compat(library);
+        // Then how much each installed game takes (computed once and reused across
+        // storage rescans while installed apps stay the same).
+        if (!m_cached_sizes_known) {
+            for (const auto &[title_id, app_path] : m_app_paths) {
+                if (scan_cancelled())
+                    return;
+                library.sizes[title_id] = folder_size(m_emuenv.vita_fs_path / "ux0/app" / app_path, m_abort_scan)
+                    + folder_size(m_emuenv.vita_fs_path / "ux0/addcont" / title_id, m_abort_scan);
+            }
+            if (scan_cancelled())
+                return;
+            m_cached_sizes = library.sizes;
+            m_cached_sizes_known = true;
+            library.sizes_known = true;
             publish(library);
         }
-        // Last, once the Library is up: the HOME menu shortcuts, when they need making again.
-        if (!m_stop)
-            remake_shortcuts();
+
+        // Run network compatibility refresh and shortcut maintenance once per home
+        // screen session, not on every USB/SMB/scan-folder update.
+        if (!m_startup_tasks_done) {
+            m_startup_tasks_done = true;
+            const bool pc_list = !scan_cancelled() && refresh_compat();
+            const bool own_list = !scan_cancelled() && refresh_switch_compat();
+            if (pc_list || own_list) {
+                fill_compat(library);
+                publish(library);
+            }
+            if (!scan_cancelled())
+                remake_shortcuts();
+        }
     }
 
     // The whole tree is listed first and then deleted (files, then folders from the
@@ -2153,7 +2328,14 @@ private:
     EmuEnvState &m_emuenv;
     std::map<std::string, std::string> m_app_paths;
     std::thread m_thread;
+    std::mutex m_work_mutex;
+    std::condition_variable m_work_cv;
+    bool m_scan_pending = false;
+    bool m_job_pending = false;
+    vfe::Job m_pending_job = vfe::Job::delete_game;
+    std::string m_pending_target;
     std::atomic<bool> m_stop{ false };
+    std::atomic<bool> m_abort_scan{ false };
     std::mutex m_mutex;
     vfe::Library m_library;
     int m_published = 0, m_taken = 0;
@@ -2164,6 +2346,9 @@ private:
     std::map<std::string, SwitchCompat> m_switch_compat; // Vista's own list (over m_compat)
     bool m_switch_compat_fetched = false; // asked GitHub for it this start
     bool m_compat_read = false;
+    bool m_startup_tasks_done = false;
+    std::map<std::string, uint64_t> m_cached_sizes;
+    bool m_cached_sizes_known = false;
     float m_progress = -1.f; // a download's share done (m_mutex)
     std::string m_progress_label;
 
@@ -2335,6 +2520,521 @@ private:
     std::thread m_thread;
 };
 
+// Async File Explorer & SMB worker for the Switch32 home screen:
+// - enumerates SD, USB, and SMB directories without stalling the 60 fps UI
+// - auto-mounts configured SMB shares in the background at startup
+// - runs cancellable SMB connect / test-and-save operations
+class ExplorerWorker {
+public:
+    explicit ExplorerWorker(int sys_lang)
+        : m_sys_lang(sys_lang) {
+        switch_storage::set_usb_change_callback(on_usb_change, this);
+        m_browse_thread = std::thread([this] { browse_loop(); });
+        m_smb_thread = std::thread([this] { smb_loop(); });
+    }
+
+    ~ExplorerWorker() {
+        switch_storage::set_usb_change_callback(nullptr);
+        {
+            std::lock_guard lock(m_browse_mutex);
+            m_stop = true;
+        }
+        m_browse_cv.notify_all();
+        {
+            std::lock_guard lock(m_smb_mutex);
+            m_smb_stop = true;
+            m_smb_cancel.store(true, std::memory_order_release);
+        }
+        m_smb_cv.notify_all();
+        if (m_browse_thread.joinable())
+            m_browse_thread.join();
+        if (m_smb_thread.joinable())
+            m_smb_thread.join();
+    }
+
+    bool consume_rescan() {
+        return m_rescan_needed.exchange(false, std::memory_order_acq_rel);
+    }
+
+    uint64_t generation() const {
+        return m_gen.load(std::memory_order_acquire) + switch_storage::usb_generation();
+    }
+
+    vfe::ExplorerState state() const {
+        vfe::ExplorerState out;
+        out.generation = generation();
+        for (const switch_storage::UsbVolume &v : switch_storage::list_usb_volumes()) {
+            out.usb.push_back({ v.id, v.label, v.fs_name, v.path, v.capacity });
+        }
+        const switch_storage::Config cfg = switch_storage::get_config();
+        for (const switch_storage::SmbShare &s : cfg.smb_shares) {
+            std::string err;
+            const switch_storage::SmbState st = switch_storage::smb_state(s.id, &err);
+            out.smb.push_back({
+                s.id,
+                s.name,
+                s.server,
+                s.share,
+                s.path,
+                s.user,
+                s.password,
+                s.domain,
+                s.auto_mount,
+                static_cast<int>(st),
+                err,
+                switch_storage::smb_root_path(s.id),
+                switch_storage::smb_browse_path(s),
+            });
+        }
+        // Built-in default scan folder first, followed by custom user folders.
+        out.scan_folders.push_back({ 0, "SD Card \u203A switch \u203A vista \u203A install", VITA3K_SWITCH_SD_DIR "install", true });
+        for (const switch_storage::ScanFolder &sf : cfg.scan_folders) {
+            out.scan_folders.push_back({
+                sf.source == switch_storage::ScanSource::Usb ? 1 : sf.source == switch_storage::ScanSource::Smb ? 2 : 0,
+                sf.label.empty() ? sf.rel_path : sf.label,
+                switch_storage::resolve_scan_folder(sf),
+                false,
+            });
+        }
+        return out;
+    }
+
+    void browse(const std::string &path) {
+        {
+            std::lock_guard lock(m_browse_mutex);
+            m_browse_gen.fetch_add(1, std::memory_order_release);
+            m_browse_req = path;
+            m_browse_pending = true;
+            m_listing_ready = false;
+        }
+        m_browse_cv.notify_one();
+    }
+
+    void cancel_browse() {
+        m_browse_gen.fetch_add(1, std::memory_order_release);
+    }
+
+    bool take_listing(vfe::ExplorerListing &out) {
+        std::lock_guard lock(m_browse_mutex);
+        if (!m_listing_ready)
+            return false;
+        out = std::move(m_listing);
+        m_listing_ready = false;
+        return true;
+    }
+
+    bool toggle_scan(const std::string &path) {
+        if (switch_is_install_folder(path))
+            return false;
+        const bool ok = switch_storage::is_custom_scan_folder(path)
+            ? switch_storage::remove_scan_folder(path)
+            : switch_storage::add_scan_folder(path);
+        if (ok) {
+            m_gen.fetch_add(1, std::memory_order_release);
+            m_rescan_needed.store(true, std::memory_order_release);
+        }
+        return ok;
+    }
+
+    bool remove_scan(size_t custom_index) {
+        if (!switch_storage::remove_scan_folder_index(custom_index))
+            return false;
+        m_gen.fetch_add(1, std::memory_order_release);
+        m_rescan_needed.store(true, std::memory_order_release);
+        return true;
+    }
+
+    bool eject_usb(const std::string &volume_id, std::string &error) {
+        const bool ok = switch_storage::eject_usb(volume_id, &error);
+        if (ok) {
+            m_gen.fetch_add(1, std::memory_order_release);
+            m_rescan_needed.store(true, std::memory_order_release);
+        }
+        return ok;
+    }
+
+    void connect_smb(const std::string &id) {
+        {
+            std::lock_guard lock(m_smb_mutex);
+            m_smb_cancel.store(false, std::memory_order_release);
+            m_smb_tasks.push_back({ SmbTask::Connect, id, {} });
+        }
+        m_smb_cv.notify_one();
+    }
+
+    bool disconnect_smb(const std::string &id, std::string &error) {
+        const bool ok = switch_storage::unmount_smb(id, &error);
+        if (ok) {
+            m_gen.fetch_add(1, std::memory_order_release);
+            m_rescan_needed.store(true, std::memory_order_release);
+        }
+        return ok;
+    }
+
+    void save_and_test_smb(const vfe::ExplorerSmb &draft) {
+        {
+            std::lock_guard lock(m_smb_mutex);
+            m_smb_cancel.store(false, std::memory_order_release);
+            m_test_done = false;
+            m_test_ok = false;
+            m_test_msg.clear();
+            m_test_saved_id.clear();
+            m_smb_tasks.push_back({ SmbTask::TestAndSave, {}, draft });
+        }
+        m_smb_cv.notify_one();
+    }
+
+    bool take_test_result(bool &ok, std::string &msg, std::string &saved_id) {
+        std::lock_guard lock(m_smb_mutex);
+        if (!m_test_done)
+            return false;
+        ok = m_test_ok;
+        msg = m_test_msg;
+        saved_id = m_test_saved_id;
+        m_test_done = false;
+        return true;
+    }
+
+    void cancel_smb() {
+        m_smb_cancel.store(true, std::memory_order_release);
+    }
+
+    bool delete_smb(const std::string &id) {
+        std::string ignored;
+        switch_storage::unmount_smb(id, &ignored);
+        switch_storage::Config cfg = switch_storage::get_config();
+        const size_t before = cfg.smb_shares.size();
+        cfg.smb_shares.erase(
+            std::remove_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
+                [&](const switch_storage::SmbShare &s) { return s.id == id; }),
+            cfg.smb_shares.end());
+        cfg.scan_folders.erase(
+            std::remove_if(cfg.scan_folders.begin(), cfg.scan_folders.end(),
+                [&](const switch_storage::ScanFolder &sf) {
+                    return sf.source == switch_storage::ScanSource::Smb && sf.target_id == id;
+                }),
+            cfg.scan_folders.end());
+        if (cfg.smb_shares.size() == before)
+            return false;
+        const bool ok = switch_storage::save_config(cfg);
+        m_gen.fetch_add(1, std::memory_order_release);
+        m_rescan_needed.store(true, std::memory_order_release);
+        return ok;
+    }
+
+private:
+    struct SmbTask {
+        enum Kind { Connect, TestAndSave } kind = Connect;
+        std::string id;
+        vfe::ExplorerSmb draft;
+    };
+
+    static void on_usb_change(void *user_data) {
+        auto *self = static_cast<ExplorerWorker *>(user_data);
+        self->m_gen.fetch_add(1, std::memory_order_release);
+        self->m_rescan_needed.store(true, std::memory_order_release);
+    }
+
+    static std::string to_lower(std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    }
+
+    static fs::path quick_dump_content(const fs::path &folder, const std::string &lower_name,
+        const std::atomic<uint64_t> &gen_atom, uint64_t gen, const bool &stop) {
+        if (is_skipped_scan_dir(lower_name) || lower_name == "cache" || lower_name == "shaders")
+            return {};
+        std::error_code ec;
+        if (fs::is_regular_file(folder / "sce_sys/param.sfo", ec) && !ec)
+            return folder;
+        ec.clear();
+        const fs::path app_dir = folder / "app";
+        if (fs::is_directory(app_dir, ec) && !ec) {
+            int checked = 0;
+            for (fs::directory_iterator it(app_dir, ec), end; !ec && it != end && checked < 8; it.increment(ec), ++checked) {
+                if (stop || gen_atom.load(std::memory_order_acquire) != gen)
+                    return {};
+                std::error_code inner;
+                if (it->is_directory(inner) && !inner && fs::is_regular_file(it->path() / "sce_sys/param.sfo", inner) && !inner)
+                    return it->path();
+            }
+        }
+        return {};
+    }
+
+    vfe::ExplorerListing scan_directory(const std::string &path, uint64_t gen) {
+        vfe::ExplorerListing out;
+        out.path = path;
+        out.busy = false;
+        out.is_builtin_scan = switch_is_install_folder(path);
+        out.is_custom_scan = !out.is_builtin_scan && switch_storage::is_custom_scan_folder(path);
+        switch_storage::ScanFolder probe;
+        out.can_scan = !out.is_builtin_scan && switch_storage::make_scan_folder(path, probe);
+
+        // Snapshot resolved custom scan folder paths once so the directory loop
+        // never re-locks storage/config mutexes per subdirectory.
+        std::set<std::string> custom_scan_set;
+        for (std::string p : switch_storage::resolved_scan_folders()) {
+            while (p.size() > 1 && p.back() == '/' && p[p.size() - 2] != ':')
+                p.pop_back();
+            custom_scan_set.insert(to_lower(std::move(p)));
+        }
+
+        std::error_code ec;
+        fs::directory_iterator it(path, ec);
+        if (ec) {
+            out.error = ec.message();
+            return out;
+        }
+
+        bool has_license_here = false;
+        std::vector<vfe::ExplorerEntry> dirs, files;
+        for (fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+            if (m_stop || m_browse_gen.load(std::memory_order_acquire) != gen)
+                return out;
+            const fs::path p = it->path();
+            const std::string name = p.filename().string();
+            const std::string low = to_lower(name);
+            if (name.empty() || name[0] == '.' || low.starts_with("._") || low.ends_with(".installed")
+                || low == "$recycle.bin" || low == "system volume information")
+                continue;
+
+            std::error_code kind_ec;
+            if (it->is_directory(kind_ec) && !kind_ec) {
+                vfe::ExplorerEntry e;
+                e.name = name;
+                e.path = p.string();
+                e.directory = true;
+                std::string norm_entry = to_lower(e.path);
+                while (norm_entry.size() > 1 && norm_entry.back() == '/' && norm_entry[norm_entry.size() - 2] != ':')
+                    norm_entry.pop_back();
+                e.scanned = switch_is_install_folder(e.path) || custom_scan_set.contains(norm_entry);
+                const fs::path dump = quick_dump_content(p, low, m_browse_gen, gen, m_stop);
+                if (!dump.empty()) {
+                    e.game_dump = true;
+                    e.installable = true;
+                    e.kind = "GAME";
+                    vfs::FileBuffer param;
+                    sfo::SfoAppInfo info;
+                    if (fs_utils::read_data(dump / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_sys_lang)) {
+                        e.detail = info.app_title_id;
+                        if (!info.app_title.empty()) {
+                            std::string t = info.app_title;
+                            std::replace(t.begin(), t.end(), '\n', ' ');
+                            if (!e.detail.empty())
+                                e.detail += " \u00B7 ";
+                            e.detail += t;
+                        }
+                    }
+                    std::error_code w_ec;
+                    if (fs::exists(dump / "sce_pfs", w_ec) && !fs::is_regular_file(dump / "sce_sys/package/work.bin", w_ec))
+                        e.detail += e.detail.empty() ? "No work.bin" : " \u00B7 No work.bin";
+                }
+                dirs.push_back(std::move(e));
+            } else if (it->is_regular_file(kind_ec) && !kind_ec) {
+                const std::string ext = to_lower(p.extension().string());
+                if (low == "work.bin" || ext == ".rif") {
+                    has_license_here = true;
+                    continue;
+                }
+                std::string kind;
+                if (ext == ".pkg")
+                    kind = "PKG";
+                else if (ext == ".vpk")
+                    kind = "VPK";
+                else if (ext == ".zip")
+                    kind = "ZIP";
+                else if (ext == ".7z")
+                    kind = "7Z";
+                else if (ext == ".vci")
+                    kind = "VCI";
+                else if (ext == ".pup")
+                    kind = "PUP";
+                else if (low == "libshacccg.suprx")
+                    kind = "SYS";
+                else
+                    continue;
+
+                vfe::ExplorerEntry e;
+                e.name = name;
+                e.path = p.string();
+                e.kind = kind;
+                e.installable = true;
+                std::error_code sz_ec;
+                e.size = fs::file_size(p, sz_ec);
+                if (sz_ec)
+                    e.size = 0;
+                if (kind == "PUP")
+                    e.detail = "PS Vita system software";
+                else if (kind == "SYS")
+                    e.detail = "Shader compiler";
+                files.push_back(std::move(e));
+            }
+        }
+
+        if (has_license_here) {
+            for (vfe::ExplorerEntry &f : files)
+                if (f.kind == "PKG")
+                    f.detail = "work.bin / .rif found in folder";
+        }
+        out.has_installables = !files.empty() || std::any_of(dirs.begin(), dirs.end(), [](const vfe::ExplorerEntry &d) { return d.game_dump; });
+
+        const auto cmp = [](const vfe::ExplorerEntry &a, const vfe::ExplorerEntry &b) {
+            return to_lower(a.name) < to_lower(b.name);
+        };
+        std::sort(dirs.begin(), dirs.end(), cmp);
+        std::sort(files.begin(), files.end(), cmp);
+        out.entries.reserve(dirs.size() + files.size());
+        for (auto &d : dirs)
+            out.entries.push_back(std::move(d));
+        for (auto &f : files)
+            out.entries.push_back(std::move(f));
+        return out;
+    }
+
+    void browse_loop() {
+        for (;;) {
+            std::string req;
+            uint64_t gen = 0;
+            {
+                std::unique_lock lock(m_browse_mutex);
+                m_browse_cv.wait(lock, [this] { return m_stop || m_browse_pending; });
+                if (m_stop)
+                    return;
+                req = std::move(m_browse_req);
+                gen = m_browse_gen.load(std::memory_order_acquire);
+                m_browse_pending = false;
+            }
+            vfe::ExplorerListing result = scan_directory(req, gen);
+            {
+                std::lock_guard lock(m_browse_mutex);
+                if (!m_browse_pending && m_browse_gen.load(std::memory_order_acquire) == gen) {
+                    m_listing = std::move(result);
+                    m_listing_ready = true;
+                }
+            }
+        }
+    }
+
+    void smb_loop() {
+        switch_use_background_storage();
+        // Auto-mount configured SMB shares asynchronously at startup without
+        // blocking the home screen.
+        {
+            const switch_storage::Config cfg = switch_storage::get_config();
+            bool any_mounted = false;
+            for (const switch_storage::SmbShare &s : cfg.smb_shares) {
+                if (m_smb_stop || m_smb_cancel.load(std::memory_order_acquire))
+                    break;
+                if (!s.auto_mount || switch_storage::is_smb_mounted(s.id))
+                    continue;
+                std::string err;
+                if (switch_storage::mount_smb(s, &err, &m_smb_cancel)) {
+                    LOG_INFO("Storage: auto-mounted SMB share '{}' ({}/{})", switch_storage::smb_display_name(s), s.server, s.share);
+                    any_mounted = true;
+                } else {
+                    LOG_WARN("Storage: auto-mount SMB '{}' failed: {}", switch_storage::smb_display_name(s), err);
+                }
+                m_gen.fetch_add(1, std::memory_order_release);
+            }
+            if (any_mounted)
+                m_rescan_needed.store(true, std::memory_order_release);
+        }
+
+        for (;;) {
+            SmbTask task;
+            {
+                std::unique_lock lock(m_smb_mutex);
+                m_smb_cv.wait(lock, [this] { return m_smb_stop || !m_smb_tasks.empty(); });
+                if (m_smb_stop)
+                    return;
+                task = std::move(m_smb_tasks.front());
+                m_smb_tasks.erase(m_smb_tasks.begin());
+            }
+
+            if (task.kind == SmbTask::Connect) {
+                const switch_storage::Config cfg = switch_storage::get_config();
+                for (const switch_storage::SmbShare &s : cfg.smb_shares) {
+                    if (s.id != task.id)
+                        continue;
+                    std::string err;
+                    const bool ok = switch_storage::mount_smb(s, &err, &m_smb_cancel);
+                    LOG_INFO("Storage: SMB connect '{}' -> {} ({})", switch_storage::smb_display_name(s), ok ? "OK" : "FAIL", err);
+                    m_gen.fetch_add(1, std::memory_order_release);
+                    if (ok)
+                        m_rescan_needed.store(true, std::memory_order_release);
+                    break;
+                }
+            } else if (task.kind == SmbTask::TestAndSave) {
+                switch_storage::Config cfg = switch_storage::get_config();
+                switch_storage::SmbShare share;
+                share.id = task.draft.id.empty()
+                    ? switch_storage::make_smb_id(task.draft.name.empty() ? task.draft.share : task.draft.name, cfg.smb_shares)
+                    : task.draft.id;
+                share.name = task.draft.name;
+                share.server = task.draft.server;
+                share.share = task.draft.share;
+                share.path = task.draft.path;
+                share.user = task.draft.user;
+                share.password = task.draft.password;
+                share.domain = task.draft.domain;
+                share.auto_mount = task.draft.auto_mount;
+
+                if (switch_storage::is_smb_mounted(share.id)) {
+                    std::string ignored;
+                    switch_storage::unmount_smb(share.id, &ignored);
+                }
+
+                std::string err;
+                const bool ok = switch_storage::mount_smb(share, &err, &m_smb_cancel);
+                if (ok) {
+                    auto it = std::find_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
+                        [&](const switch_storage::SmbShare &existing) { return existing.id == share.id; });
+                    if (it != cfg.smb_shares.end())
+                        *it = share;
+                    else
+                        cfg.smb_shares.push_back(share);
+                    switch_storage::save_config(cfg);
+                    m_rescan_needed.store(true, std::memory_order_release);
+                }
+                m_gen.fetch_add(1, std::memory_order_release);
+                {
+                    std::lock_guard lock(m_smb_mutex);
+                    m_test_ok = ok;
+                    m_test_msg = ok ? switch_storage::smb_display_name(share) : err;
+                    m_test_saved_id = ok ? share.id : std::string{};
+                    m_test_done = true;
+                }
+            }
+        }
+    }
+
+    int m_sys_lang = 1;
+    std::atomic<uint64_t> m_gen{ 1 };
+    std::atomic<bool> m_rescan_needed{ false };
+
+    std::mutex m_browse_mutex;
+    std::condition_variable m_browse_cv;
+    bool m_stop = false;
+    bool m_browse_pending = false;
+    std::atomic<uint64_t> m_browse_gen{ 0 };
+    std::string m_browse_req;
+    vfe::ExplorerListing m_listing;
+    bool m_listing_ready = false;
+    std::thread m_browse_thread;
+
+    std::mutex m_smb_mutex;
+    std::condition_variable m_smb_cv;
+    bool m_smb_stop = false;
+    std::atomic_bool m_smb_cancel{ false };
+    std::vector<SmbTask> m_smb_tasks;
+    bool m_test_done = false;
+    bool m_test_ok = false;
+    std::string m_test_msg;
+    std::string m_test_saved_id;
+    std::thread m_smb_thread;
+};
+
 class SwitchHomeHost final : public vfe::Host {
     // The order of the Games page's icons, and its folders (frontend/fe_home.inc).
     static constexpr const char *HOME_LAYOUT = VITA3K_SWITCH_SD_DIR "home-layout.txt";
@@ -2346,6 +3046,7 @@ public:
         , m_app_paths(std::move(app_paths)) {
         switch_download::allow_all(); // a home screen before this one may have closed in this process
         m_library = std::make_unique<LibraryWorker>(emuenv, m_app_paths);
+        m_explorer = std::make_unique<ExplorerWorker>(emuenv.cfg.sys_lang);
         std::map<std::string, std::string> app_dirs;
         for (const auto &[title_id, path] : m_app_paths)
             app_dirs[title_id] = (emuenv.vita_fs_path / "ux0/app" / path).string();
@@ -2487,7 +3188,49 @@ public:
     }
 
     void scan_library() override { m_library->scan(); }
-    bool take_library(vfe::Library &out) override { return m_library->take(out); }
+    bool take_library(vfe::Library &out) override {
+        if (m_explorer && m_explorer->consume_rescan())
+            m_library->scan();
+        return m_library->take(out);
+    }
+
+    // File Explorer (SD, USB, SMB) and Library scan folders.
+    bool explorer_available() override { return true; }
+    uint64_t explorer_generation() override { return m_explorer ? m_explorer->generation() : 0; }
+    vfe::ExplorerState explorer_state() override { return m_explorer ? m_explorer->state() : vfe::ExplorerState{}; }
+    void explorer_browse(const std::string &path) override {
+        if (m_explorer)
+            m_explorer->browse(path);
+    }
+    bool explorer_take_listing(vfe::ExplorerListing &out) override { return m_explorer && m_explorer->take_listing(out); }
+    bool explorer_toggle_scan(const std::string &path) override { return m_explorer && m_explorer->toggle_scan(path); }
+    bool explorer_remove_scan(size_t custom_index) override { return m_explorer && m_explorer->remove_scan(custom_index); }
+    bool explorer_eject_usb(const std::string &volume_id, std::string &error) override {
+        if (m_library)
+            m_library->abort_scan();
+        if (m_explorer)
+            m_explorer->cancel_browse();
+        return m_explorer && m_explorer->eject_usb(volume_id, error);
+    }
+    void explorer_smb_connect(const std::string &id) override {
+        if (m_explorer)
+            m_explorer->connect_smb(id);
+    }
+    bool explorer_smb_disconnect(const std::string &id, std::string &error) override {
+        return m_explorer && m_explorer->disconnect_smb(id, error);
+    }
+    void explorer_smb_save_and_test(const vfe::ExplorerSmb &share) override {
+        if (m_explorer)
+            m_explorer->save_and_test_smb(share);
+    }
+    bool explorer_smb_test_done(bool &ok, std::string &message, std::string &saved_id) override {
+        return m_explorer && m_explorer->take_test_result(ok, message, saved_id);
+    }
+    void explorer_smb_cancel() override {
+        if (m_explorer)
+            m_explorer->cancel_smb();
+    }
+    bool explorer_smb_delete(const std::string &id) override { return m_explorer && m_explorer->delete_smb(id); }
     bool start_job(vfe::Job job, const std::string &target) override {
         m_store_job = job == vfe::Job::store_download;
         m_theme_job = job == vfe::Job::theme_download;
@@ -3325,6 +4068,7 @@ private:
     std::map<std::string, std::string> m_app_paths;
     BackgroundWriter m_writer;
     std::unique_ptr<LibraryWorker> m_library;
+    std::unique_ptr<ExplorerWorker> m_explorer;
     std::unique_ptr<StoreWorker> m_store;
     std::unique_ptr<ThemeWorker> m_themes;
     bool m_store_job = false; // the running job is the Store's download
@@ -3785,9 +4529,15 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                     break;
                 }
                 if (!result.install_path.empty()) {
-                    // run_switch_installer installs just this file (and its licence beside it).
+                    // run_switch_installer installs just this file or folder (and its licence beside it).
                     if (FILE *f = std::fopen(VITA3K_SWITCH_SD_DIR "install_target.txt", "w")) {
                         std::fprintf(f, "%s\n", result.install_path.c_str());
+                        std::fclose(f);
+                    }
+                }
+                if (!result.install_zrif.empty()) {
+                    if (FILE *f = std::fopen(VITA3K_SWITCH_SD_DIR "install_zrif.txt", "w")) {
+                        std::fprintf(f, "%s\n", result.install_zrif.c_str());
                         std::fclose(f);
                     }
                 }
@@ -3827,12 +4577,18 @@ std::string select_title_from_menu() {
     EmuEnvState *const emuenv = get_emuenv();
     if (!emuenv)
         return select_title_from_console();
+    {
+        std::string usb_err;
+        if (!switch_storage::init(&usb_err))
+            LOG_WARN("Storage: {}", usb_err);
+    }
     std::string title_id;
     const HomeOutcome outcome = run_home_screen(*emuenv, title_id);
     // The install screen has installed already; the text menu's way has not.
     const bool outcome_needs_install = outcome == HomeOutcome::install;
     switch (outcome) {
     case HomeOutcome::launch: {
+        switch_storage::shutdown();
         if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "w")) {
             std::fprintf(f, "%s\n", title_id.c_str());
             std::fclose(f);
@@ -3851,6 +4607,7 @@ std::string select_title_from_menu() {
             SWITCH32_BOOT_NOTE("home: installing");
             run_switch_installer(*emuenv);
         }
+        switch_storage::shutdown();
         if (auto logger = spdlog::default_logger())
             logger->flush();
         // A fresh start lists what was installed (and picks up a new firmware's fonts).
@@ -3858,15 +4615,18 @@ std::string select_title_from_menu() {
         app::init_apps_list(*emuenv);
         return select_title_from_menu();
     case HomeOutcome::exit:
+        switch_storage::shutdown();
         return {};
     case HomeOutcome::restart:
         // Software Update installed a new Vista: it starts now.
+        switch_storage::shutdown();
         SWITCH32_BOOT_NOTE("home: restarting into the new Vista");
         if (auto logger = spdlog::default_logger())
             logger->flush();
         vista_restart_program();
         return select_title_from_menu();
     case HomeOutcome::unavailable:
+        switch_storage::shutdown();
         break;
     }
     return select_title_from_console();

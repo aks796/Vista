@@ -12,7 +12,7 @@ import re
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-SOURCES = ["vita3k/switch/frontend/frontend.cpp", "vita3k/switch/frontend/fe_shop.inc", "vita3k/switch/frontend/fe_settings.cpp",
+SOURCES = ["vita3k/switch/frontend/frontend.cpp", "vita3k/switch/frontend/fe_shop.inc", "vita3k/switch/frontend/fe_explorer.inc", "vita3k/switch/frontend/fe_settings.cpp",
            "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/frontend/fe_update.inc", "vita3k/switch/frontend/fe_home.inc", "vita3k/switch/main_switch.cpp",
            "vita3k/switch/switch_store.cpp", "vita3k/switch/switch_themes.cpp", "vita3k/overlay/src/pause_overlay.cpp"]
 # Lines whose literals are never drawn.
@@ -120,6 +120,9 @@ NOT_SHOWN = {
     "does not read it (now)", "home: restarting into the new Vista", "letting the screen dim again", "{}.{}.{}|AMS {}", "Vista ",
     "A PC may still show it as a folder. To fix it, with the SD card in a PC:\n 1. Copy that folder to the PC: saves and settings are in it.\n 2. Delete it from the card.\n 3. Check the card (Windows: chkdsk with /f, Mac: Disk Utility > First Aid).\n 4. Copy the folder back to the same place.\nThen start Vista again.\n\n",
     "Setup made in %d ms: language %d, wallpapers %d, Vista's icon and the system %d, Vita3K-nx %d, icons %d", "  \u2014 aks796",
+    " \u00b7 No work.bin", "$recycle.bin", "system volume information", "No work.bin",
+    "SD Card \u203a switch \u203a vista \u203a install",
+    "LoadExec: %s starts %.100s in a fresh start", "LoadExec: %s's next program",
 }
 
 
@@ -132,7 +135,7 @@ def shown(s):
         return False  # no words, or bytes written as \x escapes (a BOM, a minus sign)
     if KEYLIKE.match(s):  # keys, values, paths: lowercase without spaces
         return False
-    if re.fullmatch(r"[A-Z0-9_]+", s) and len(s) > 1 and not re.fullmatch(r"(NEWEST|FEATURED|UPDATE|INSTALLED|VISTA)", s):
+    if re.fullmatch(r"[A-Z0-9_]+", s) and len(s) > 1 and not re.fullmatch(r"(NEWEST|FEATURED|UPDATE|INSTALLED|VISTA|STORAGE)", s):
         return False  # constants, title IDs
     if re.fullmatch(r"#?[0-9a-fA-F]{6}", s) or s.startswith("%") or "{:" in s:
         return False

@@ -118,7 +118,8 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER,
+    ACT_EXP_INSTALL = 200, ACT_EXP_INSTALL_ZRIF, ACT_EXP_OPEN_DIR, ACT_EXP_TOGGLE_SCAN, ACT_EXP_INSTALL_FOLDER, ACT_EXP_INSTALL_CURRENT_FOLDER, ACT_EXP_SMB_CONNECT, ACT_EXP_SMB_DISCONNECT, ACT_EXP_SMB_EDIT, ACT_EXP_SMB_DELETE, ACT_EXP_SMB_DELETE_CONFIRM, ACT_EXP_USB_EJECT };
 
 // The bar the button hints sit on.
 
@@ -295,6 +296,8 @@ private:
         bool shop_open = false, detail_open = false, popover_open = false;
         bool folder_open = false, moving = false;
         int shop_page = 0, shop_focus = 0, detail_focus = 0, popover_choice = 0;
+        bool explorer_open = false;
+        int explorer_sub = 0, explorer_focus = 0;
     };
     UiState ui_state() const;
     void play_sounds(const UiState &before, uint32_t pressed);
@@ -614,8 +617,63 @@ private:
     void draw_row_highlight(const Rect &rect, float alpha);
     void draw_glass(const Rect &rect, float radius, float alpha);
     void draw_sliders_icon(float cx, float cy, float size, Color color);
+    void draw_folder_glyph(float cx, float cy, float size, Color color);
     void draw_check(float cx, float cy, float size, Color color);
     void draw_chevron(float cx, float cy, float size, int direction, Color color); // 0 right, 1 up, 2 down
+
+    // File Explorer (fe_explorer.inc): SD, USB, SMB, and Library scan folders.
+    enum class ExplorerSub { browse, smb_form, scan_list };
+    struct ExplorerSidebar {
+        enum Kind { sd, usb, smb, add_smb, scan_list } kind = sd;
+        int index = -1;
+        std::string path, title, subtitle;
+    };
+    struct Explorer {
+        bool open = false;
+        float t = 0.f;
+        ExplorerSub sub = ExplorerSub::browse;
+        int pane = 1; // 0 sidebar, 1 file list
+        int side_focus = 0;
+        float side_scroll = 0.f;
+        int list_focus = 0;
+        float list_scroll = 0.f;
+        int smb_focus = 1;
+        bool smb_editing = false;
+        bool smb_testing = false;
+        std::string smb_status;
+        ExplorerSmb smb_draft;
+        int scan_focus = 0;
+        float scan_scroll = 0.f;
+        std::string current_path;
+        std::string pending_smb_id;
+        ExplorerState state;
+        bool state_loaded = false;
+        ExplorerListing listing;
+        std::vector<ExplorerSidebar> sidebar;
+        std::vector<std::pair<int, Rect>> side_hits;
+        std::string toast;
+        float toast_timer = 0.f;
+    } m_explorer;
+    Fling m_explorer_list_fling;
+    Rect library_explorer_rect();
+    void explorer_toast(const std::string &text);
+    void explorer_refresh_state();
+    void open_explorer();
+    void close_explorer();
+    void explorer_navigate(std::string path);
+    static bool explorer_at_root(const std::string &path);
+    std::string explorer_breadcrumbs(const std::string &path) const;
+    int explorer_list_count() const;
+    float explorer_list_max() const;
+    float explorer_side_max() const;
+    float explorer_scan_max() const;
+    void open_explorer_smb_form(const ExplorerSmb *existing);
+    void open_explorer_scan_list();
+    void open_explorer_entry_menu(const ExplorerEntry &entry, const Rect &anchor);
+    void open_explorer_smb_menu(const ExplorerSmb &share, const Rect &anchor);
+    void update_explorer(float dt);
+    void handle_explorer(uint32_t pressed, uint32_t repeated, const Input &input);
+    void draw_explorer();
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align, bool bold = false, float max_width = 0);
     std::vector<std::string> wrap(const std::string &text, float size, float width);
     std::unordered_map<std::string, std::vector<std::string>> m_wrapped; // wrap()'s results
@@ -1321,6 +1379,12 @@ Frontend::UiState Frontend::ui_state() const {
     state.popover_choice = m_popover.choice;
     state.folder_open = m_folder_open;
     state.moving = m_moving.on;
+    state.explorer_open = m_explorer.open;
+    state.explorer_sub = static_cast<int>(m_explorer.sub);
+    state.explorer_focus = m_explorer.sub == ExplorerSub::smb_form ? m_explorer.smb_focus
+        : m_explorer.sub == ExplorerSub::scan_list                 ? m_explorer.scan_focus
+        : m_explorer.pane == 0                                     ? (1000 + m_explorer.side_focus)
+                                                                   : m_explorer.list_focus;
     return state;
 }
 
@@ -1349,6 +1413,13 @@ void Frontend::play_sounds(const UiState &before, uint32_t pressed) {
         play(now.popover_open ? Sound::open : chose ? Sound::select : Sound::back, 0.8f);
     else if (now.popover_open) {
         if (now.popover_choice != before.popover_choice)
+            play(Sound::move);
+    } else if (now.explorer_open != before.explorer_open)
+        play(now.explorer_open ? Sound::open : Sound::back);
+    else if (now.explorer_open) {
+        if (now.explorer_sub != before.explorer_sub)
+            play(now.explorer_sub != 0 ? Sound::open : Sound::back, 0.8f);
+        else if (now.explorer_focus != before.explorer_focus)
             play(Sound::move);
     } else if (now.shop_open != before.shop_open)
         play(now.shop_open ? Sound::open : Sound::back);
@@ -1452,6 +1523,18 @@ Frontend::TouchList Frontend::touch_list() {
     }
     if (m_popover.open)
         return {};
+    if (m_explorer.open) {
+        if (m_explorer.sub == ExplorerSub::browse) {
+            const float max = explorer_list_max();
+            if (max > 0.f)
+                return { &m_explorer_list_fling, &m_explorer.list_scroll, max };
+        } else if (m_explorer.sub == ExplorerSub::scan_list) {
+            const float max = explorer_scan_max();
+            if (max > 0.f)
+                return { &m_explorer_list_fling, &m_explorer.scan_scroll, max };
+        }
+        return {};
+    }
     if (m_shop.open) {
         if (m_shop_detail.open && m_shop_detail.history)
             return { &m_history_fling, &m_shop_detail.history_scroll, m_shop_detail.history_max };
@@ -1476,7 +1559,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     }
     if (!input.touching) {
         if (m_touch_was)
-            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling, &m_history_fling })
+            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling, &m_history_fling, &m_explorer_list_fling })
                 if (fling->held())
                     fling->release();
         return;
@@ -1493,7 +1576,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     const float dy = input.touch_y - m_drag_y;
     m_drag_y = input.touch_y;
     // Sideways between the Games and the Library: the pages follow the finger.
-    const bool tabs_free = m_mode == Mode::home && !m_shop.open && !m_settings.open && !m_menu.open && !m_question.open && !m_dialog.open
+    const bool tabs_free = m_mode == Mode::home && !m_shop.open && !m_explorer.open && !m_settings.open && !m_menu.open && !m_question.open && !m_dialog.open
         && !m_working.active && !m_popover.open && !m_icon_picker.open && !m_setup.open && !m_page_drag && !m_moving.on && !m_folder_open;
     if (m_swiping && tabs_free) {
         if (!m_tab_drag) {
@@ -1621,6 +1704,7 @@ void Frontend::update(float dt, const Input &raw_input) {
         m_library_fling.stop();
         m_settings_fling.stop();
         m_picker_fling.stop();
+        m_explorer_list_fling.stop();
     }
     receive_images();
     receive_library();
@@ -1680,6 +1764,7 @@ void Frontend::update(float dt, const Input &raw_input) {
     picker.t = picker.open ? std::min(1.f, picker.t + dt / 0.2f) : std::max(0.f, picker.t - dt / 0.16f);
 
     m_icon_picker.t = m_icon_picker.open ? std::min(1.f, m_icon_picker.t + dt / 0.2f) : std::max(0.f, m_icon_picker.t - dt / 0.15f);
+    update_explorer(dt);
     m_shop.t = m_shop.open ? std::min(1.f, m_shop.t + dt / 0.3f) : std::max(0.f, m_shop.t - dt / 0.24f);
     m_shop_detail.t = m_shop_detail.open ? std::min(1.f, m_shop_detail.t + dt / 0.28f) : std::max(0.f, m_shop_detail.t - dt / 0.2f);
     m_theme_detail.t = m_theme_detail.open ? std::min(1.f, m_theme_detail.t + dt / 0.28f) : std::max(0.f, m_theme_detail.t - dt / 0.2f);
@@ -1757,6 +1842,8 @@ void Frontend::update(float dt, const Input &raw_input) {
         handle_menu(pressed, repeated, input);
     } else if (m_settings.open) {
         handle_settings(pressed, repeated, input);
+    } else if (m_explorer.open) {
+        handle_explorer(pressed, repeated, input);
     } else if (m_shop.open) {
         handle_shop(pressed, repeated, input);
     } else {
@@ -1899,6 +1986,12 @@ void Frontend::update(float dt, const Input &raw_input) {
         m_settings_fling.step(m_settings.scroll, settings_max(), dt);
         if (picker.open)
             m_picker_fling.step(picker.scroll, picker_max(), dt);
+    }
+    if (m_explorer.open) {
+        if (m_explorer.sub == ExplorerSub::browse)
+            m_explorer_list_fling.step(m_explorer.list_scroll, explorer_list_max(), dt);
+        else if (m_explorer.sub == ExplorerSub::scan_list)
+            m_explorer_list_fling.step(m_explorer.scan_scroll, explorer_scan_max(), dt);
     }
     keep_focus_in_lists();
 
@@ -3258,20 +3351,25 @@ void Frontend::rebuild_rows() {
     }
     m_rows_h = y;
 
-    m_library_focus = -1;
-    for (int i = 0; i < static_cast<int>(m_rows.size()); i++) {
-        const LibraryRow &row = m_rows[i];
-        const bool same = (row.kind == LibraryRow::installed && !focused_id.empty() && m_apps[row.index].title_id == focused_id)
-            || (row.kind == LibraryRow::pending && focused.kind == LibraryRow::pending && row.index == focused.index);
-        if (same)
-            m_library_focus = i;
-    }
-    if (m_library_focus < 0)
-        for (int i = 0; i < static_cast<int>(m_rows.size()); i++)
-            if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+    const bool keep_explorer_focus = m_library_focus == -2 && m_host.explorer_available();
+    m_library_focus = keep_explorer_focus ? -2 : -1;
+    if (!keep_explorer_focus) {
+        for (int i = 0; i < static_cast<int>(m_rows.size()); i++) {
+            const LibraryRow &row = m_rows[i];
+            const bool same = (row.kind == LibraryRow::installed && !focused_id.empty() && m_apps[row.index].title_id == focused_id)
+                || (row.kind == LibraryRow::pending && focused.kind == LibraryRow::pending && row.index == focused.index);
+            if (same)
                 m_library_focus = i;
-                break;
-            }
+        }
+        if (m_library_focus < 0)
+            for (int i = 0; i < static_cast<int>(m_rows.size()); i++)
+                if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+                    m_library_focus = i;
+                    break;
+                }
+        if (m_library_focus < 0 && m_host.explorer_available())
+            m_library_focus = -2;
+    }
 }
 
 float Frontend::library_row_h(int row) const {
@@ -3333,11 +3431,25 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
     const int count = static_cast<int>(m_rows.size());
     if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
         const int step = (repeated & BUTTON_UP) ? -1 : 1;
-        for (int i = m_library_focus + step; i >= 0 && i < count; i += step)
-            if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
-                m_library_focus = i;
-                break;
+        if (m_library_focus == -2) {
+            if (step > 0) {
+                for (int i = 0; i < count; i++)
+                    if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+                        m_library_focus = i;
+                        break;
+                    }
             }
+        } else {
+            bool moved = false;
+            for (int i = m_library_focus + step; i >= 0 && i < count; i += step)
+                if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+                    m_library_focus = i;
+                    moved = true;
+                    break;
+                }
+            if (!moved && step < 0 && m_host.explorer_available())
+                m_library_focus = -2;
+        }
     }
     const auto open_row_menu = [this](int row) {
         const LibraryRow &r = m_rows[row];
@@ -3353,13 +3465,24 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
         open_popover(1, "Sort by", items, m_library_sort, library_sort_anchor());
         return;
     }
-    if ((pressed & BUTTON_A) && m_library_focus >= 0) {
-        open_row_menu(m_library_focus);
-        return;
+    if (pressed & BUTTON_A) {
+        if (m_library_focus == -2 && m_host.explorer_available()) {
+            open_explorer();
+            return;
+        }
+        if (m_library_focus >= 0) {
+            open_row_menu(m_library_focus);
+            return;
+        }
     }
     if (tapped(input)) {
         if (tab_at(input.touch_x, input.touch_y) >= 0) {
             m_tab = tab_at(input.touch_x, input.touch_y);
+            return;
+        }
+        if (m_host.explorer_available() && inside(library_explorer_rect(), input.touch_x, input.touch_y)) {
+            m_library_focus = -2;
+            open_explorer();
             return;
         }
         if (inside(library_sort_rect(), input.touch_x, input.touch_y)) {
@@ -3411,9 +3534,11 @@ void Frontend::open_pending_menu(int index, const Rect &anchor) {
     if (item.download) {
         menu.items = { { "Download", ACT_INSTALL } };
     } else {
-        menu.items = { { "Install", ACT_INSTALL }, { "Delete file", ACT_DELETE_FILE, true } };
+        menu.items = { { "Install", ACT_INSTALL } };
         if (waiting_files() > 1)
-            menu.items.insert(menu.items.begin() + 1, { "Install everything", ACT_INSTALL_ALL });
+            menu.items.push_back({ "Install everything", ACT_INSTALL_ALL });
+        if (item.can_delete)
+            menu.items.push_back({ "Delete file", ACT_DELETE_FILE, true });
     }
     m_menu = std::move(menu);
 }
@@ -3656,6 +3781,84 @@ void Frontend::act(int action) {
         remove_folder(app_index(target));
         save_home();
         break;
+    case ACT_EXP_INSTALL:
+    case ACT_EXP_INSTALL_FOLDER:
+        m_result = { Action::install, {}, target };
+        m_done = true;
+        break;
+    case ACT_EXP_INSTALL_CURRENT_FOLDER:
+        m_result = { Action::install, {}, m_explorer.current_path };
+        m_done = true;
+        break;
+    case ACT_EXP_INSTALL_ZRIF: {
+        std::string zrif;
+        if (m_host.edit_text(std::string(m_lang("zRIF license key")), zrif, 256) && !zrif.empty()) {
+            m_result = { Action::install, {}, target };
+            m_result.install_zrif = zrif;
+            m_done = true;
+        }
+        break;
+    }
+    case ACT_EXP_OPEN_DIR:
+        explorer_navigate(target);
+        break;
+    case ACT_EXP_TOGGLE_SCAN: {
+        const bool ok = m_host.explorer_toggle_scan(target);
+        if (ok) {
+            m_explorer.state_loaded = false;
+            explorer_refresh_state();
+            m_host.explorer_browse(m_explorer.current_path);
+            explorer_toast(std::string(m_lang("Updated Library scan folders.")));
+        }
+        break;
+    }
+    case ACT_EXP_SMB_CONNECT:
+        m_explorer.pending_smb_id = target;
+        m_host.explorer_smb_connect(target);
+        explorer_toast(m_lang("Connecting to {}...", name));
+        break;
+    case ACT_EXP_SMB_DISCONNECT: {
+        std::string err;
+        if (m_host.explorer_smb_disconnect(target, err)) {
+            m_explorer.state_loaded = false;
+            explorer_refresh_state();
+            explorer_toast(m_lang("Disconnected {}.", name));
+        } else {
+            show_dialog(err.empty() ? std::string(m_lang("Could not disconnect SMB share.")) : err);
+        }
+        break;
+    }
+    case ACT_EXP_SMB_EDIT:
+        for (const ExplorerSmb &s : m_explorer.state.smb) {
+            if (s.id == target) {
+                open_explorer_smb_form(&s);
+                break;
+            }
+        }
+        break;
+    case ACT_EXP_SMB_DELETE:
+        ask(m_lang("Delete {}?", name), "The saved SMB share and any scan folders pointing to it will be removed.",
+            "Delete", ACT_EXP_SMB_DELETE_CONFIRM, true);
+        break;
+    case ACT_EXP_SMB_DELETE_CONFIRM:
+        if (m_host.explorer_smb_delete(target)) {
+            m_explorer.sub = ExplorerSub::browse;
+            m_explorer.state_loaded = false;
+            explorer_refresh_state();
+            explorer_toast(std::string(m_lang("Deleted SMB share.")));
+        }
+        break;
+    case ACT_EXP_USB_EJECT: {
+        std::string err;
+        if (m_host.explorer_eject_usb(target, err)) {
+            m_explorer.state_loaded = false;
+            explorer_refresh_state();
+            explorer_toast(m_lang("Safely ejected {}. You may unplug it.", name));
+        } else {
+            show_dialog(err.empty() ? std::string(m_lang("Could not safely eject the USB drive.")) : err);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -3926,6 +4129,8 @@ void Frontend::draw() {
         }
         if (m_shop.t > 0.f)
             draw_shop();
+        if (m_explorer.t > 0.f)
+            draw_explorer();
         if (m_settings.t > 0.f)
             draw_settings();
         draw_status(m_mode == Mode::home ? 0.f : live);
@@ -3971,7 +4176,7 @@ void Frontend::draw_status(float live_amount) {
             m_fonts.draw(detail, 50.f + w + 16.f, 31.f, 16.f, { 1, 1, 1, 0.55f * a });
         }
     }
-    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t)) * (1.f - ease_out(m_folder_t));
+    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t)) * (1.f - ease_out(m_explorer.t) * 0.65f) * (1.f - ease_out(m_folder_t));
     if (tabs > 0.f && intro_at(0.1f, 0.45f) > 0.f)
         m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)), {}, -1.f, 40.f, true);
     // Right: the time and the battery.
@@ -4015,7 +4220,39 @@ void Frontend::draw_bottom(float live_amount) {
         return;
     if (m_mode == Mode::home || live_amount < 1.f) {
         const float a = (1.f - live_amount) * rest * ease_out(intro_at(0.6f, 0.45f));
-        if (m_shop.open || m_shop.t > 0.f || m_popover.open) {
+        if (m_explorer.open || m_explorer.t > 0.f) {
+            const float ea = ease_out(m_explorer.t) * rest;
+            if (m_explorer.sub == ExplorerSub::smb_form) {
+                draw_hints({ { 'A', "Edit" }, { 'Y', "Test & Save" }, { 'B', "Cancel" } }, ea);
+            } else if (m_explorer.sub == ExplorerSub::scan_list) {
+                const bool can_remove = m_explorer.scan_focus >= 0
+                    && m_explorer.scan_focus < static_cast<int>(m_explorer.state.scan_folders.size())
+                    && !m_explorer.state.scan_folders[m_explorer.scan_focus].builtin;
+                if (can_remove)
+                    draw_hints({ { 'A', "Open" }, { 'X', "Remove" }, { 'B', "Back" } }, ea);
+                else
+                    draw_hints({ { 'A', "Open" }, { 'B', "Back" } }, ea);
+            } else if (m_explorer.pane == 0) {
+                const bool on_usb = m_explorer.side_focus >= 0 && m_explorer.side_focus < static_cast<int>(m_explorer.sidebar.size())
+                    && m_explorer.sidebar[m_explorer.side_focus].kind == ExplorerSidebar::usb;
+                const bool on_smb = m_explorer.side_focus >= 0 && m_explorer.side_focus < static_cast<int>(m_explorer.sidebar.size())
+                    && m_explorer.sidebar[m_explorer.side_focus].kind == ExplorerSidebar::smb;
+                if (on_usb)
+                    draw_hints({ { 'A', "Browse" }, { 'X', "Eject" }, { 'B', "Close" } }, ea);
+                else if (on_smb)
+                    draw_hints({ { 'A', "Browse" }, { 'X', "Options" }, { 'B', "Close" } }, ea);
+                else
+                    draw_hints({ { 'A', "Open" }, { 'B', "Close" } }, ea);
+            } else {
+                const char *back_hint = explorer_at_root(m_explorer.current_path) ? "Sources" : "Up";
+                if (m_explorer.listing.can_scan) {
+                    const char *scan_hint = m_explorer.listing.is_custom_scan ? "Remove from scan list" : "Add to scan list";
+                    draw_hints({ { 'A', "Open / Install" }, { 'Y', scan_hint }, { 'X', "Options" }, { 'B', back_hint } }, ea);
+                } else {
+                    draw_hints({ { 'A', "Open / Install" }, { 'X', "Options" }, { 'B', back_hint } }, ea);
+                }
+            }
+        } else if (m_shop.open || m_shop.t > 0.f || m_popover.open) {
             // the Store and the sort list draw their own
         } else if (m_moving.on) {
             draw_hints({ { 'A', "Done" } }, a);
@@ -4032,9 +4269,9 @@ void Frontend::draw_bottom(float live_amount) {
             else
                 draw_hints({ { 'A', "Open" }, { 'X', "Options" }, { '+', "Exit" } }, a);
         } else if (waiting_files() > 0) {
-            draw_hints({ { 'A', "Options" }, { 'X', "Sort" }, { 'Y', "Install all" }, { 'B', "Games" } }, a);
+            draw_hints({ { 'A', m_library_focus == -2 ? "Open" : "Options" }, { 'X', "Sort" }, { 'Y', "Install all" }, { 'B', "Games" } }, a);
         } else {
-            draw_hints({ { 'A', "Options" }, { 'X', "Sort" }, { 'B', "Games" } }, a);
+            draw_hints({ { 'A', m_library_focus == -2 ? "Open" : "Options" }, { 'X', "Sort" }, { 'B', "Games" } }, a);
         }
     }
     // The LiveArea's, unless the Store opened from it covers it (the Store draws its own).
@@ -4677,6 +4914,11 @@ int Frontend::tab_at(float x, float y) const {
 }
 
 #include "fe_shop.inc"
+
+// ---------------------------------------------------------------------------
+// File Explorer (SD, USB, SMB) and Library scan folders
+
+#include "fe_explorer.inc"
 
 // ---------------------------------------------------------------------------
 // Software Update
@@ -6010,6 +6252,39 @@ void Frontend::draw_library(float alpha, float offset) {
     m_look.glass(card, 30.f, 1.f, 0.46f);
     m_look.text_shadowed("Library", card.x + 36.f, card.y + 52.f, 28.f, WHITE, Align::left, true);
 
+    // Clean File Explorer pill in the Library header (SD, USB, SMB).
+    if (m_host.explorer_available()) {
+        const Rect exp = library_explorer_rect();
+        const bool exp_focused = m_library_focus == -2 && !m_menu.open && !m_explorer.open && m_settings.t <= 0.f;
+        if (exp_focused) {
+            m_gfx.rounded_rect(exp, exp.h * 0.5f, { 1, 1, 1, 0.2f }, { 1, 1, 1, 0.1f });
+            m_look.focus_ring(exp, exp.h * 0.5f, 1.f);
+        } else {
+            m_gfx.rounded_rect(exp, exp.h * 0.5f, { 1, 1, 1, 0.11f }, { 1, 1, 1, 0.04f });
+            m_gfx.rounded_outline(exp, exp.h * 0.5f, 1.f, { 1, 1, 1, 0.22f });
+        }
+        draw_folder_glyph(exp.x + 20.f, exp.cy() + 0.5f, 17.f, accent().light);
+        float ex = exp.x + 36.f;
+        ex += m_fonts.draw("File Explorer", ex, exp.cy() + m_fonts.cap_height(16.f, true) * 0.5f, 16.f, WHITE, Align::left, true) + 8.f;
+        if (!m_explorer.state.usb.empty()) {
+            const Rect ub{ ex, exp.cy() - 9.5f, 36.f, 19.f };
+            m_gfx.rounded_rect(ub, 9.5f, Color::hex(0x3bd688, 0.25f));
+            m_fonts.draw("USB", ub.cx(), ub.cy() + m_fonts.cap_height(11.f, true) * 0.5f, 11.f, Color::hex(0xa8f5ce), Align::center, true);
+            ex += 42.f;
+        }
+        const bool any_smb = std::any_of(m_explorer.state.smb.begin(), m_explorer.state.smb.end(),
+            [](const ExplorerSmb &s) { return s.state == 2; });
+        if (any_smb) {
+            const Rect sb{ ex, exp.cy() - 9.5f, 38.f, 19.f };
+            m_gfx.rounded_rect(sb, 9.5f, accent().color.with_alpha(0.28f));
+            m_fonts.draw("SMB", sb.cx(), sb.cy() + m_fonts.cap_height(11.f, true) * 0.5f, 11.f, accent().light, Align::center, true);
+        }
+        if (m_explorer.state.scan_folders.size() > 1) {
+            m_fonts.draw_raw(m_lang("{} scan folders", std::to_string(m_explorer.state.scan_folders.size())),
+                exp.x + exp.w + 14.f, exp.cy() + m_fonts.cap_height(14.f) * 0.5f, 14.f, { 1, 1, 1, 0.45f });
+        }
+    }
+
     // The card's room, at the top right.
     if (m_library_known && m_library.total_bytes > 0) {
         const float bar_w = 150.f;
@@ -6061,7 +6336,9 @@ void Frontend::draw_library(float alpha, float offset) {
         }
         if (row.kind == LibraryRow::pending_empty) {
             const std::string text = m_library_known
-                ? m_lang("Nothing waiting. Put a game's .pkg with its work.bin, homebrew (.vpk) or the firmware (.PUP) in {}.", m_options.install_dir)
+                ? (m_host.explorer_available()
+                        ? m_lang("Nothing waiting. Put games in {} or open File Explorer to browse SD, USB, or SMB.", m_options.install_dir)
+                        : m_lang("Nothing waiting. Put a game's .pkg with its work.bin, homebrew (.vpk) or the firmware (.PUP) in {}.", m_options.install_dir))
                 : m_lang("Looking in {}...", m_options.install_dir);
             const std::vector<std::string> lines = wrap(text, 17.f, r.w - 60.f);
             float y = r.y + 30.f;
@@ -6096,6 +6373,8 @@ void Frontend::draw_library(float alpha, float offset) {
                 detail += "  \u00B7  " + item.version;
             if (!item.note.empty())
                 detail += "  \u00B7  " + item.note;
+            if (!item.source.empty())
+                detail += "  \u00B7  " + item.source;
             right = size_text(item.size);
             if (item.blocked)
                 right_color = Color::hex(0xffc069);

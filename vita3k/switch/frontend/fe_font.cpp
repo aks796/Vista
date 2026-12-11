@@ -223,6 +223,10 @@ float Fonts::measure(std::string_view text, float size, bool bold) {
     return measure_as_is(text, size, bold);
 }
 
+float Fonts::measure_raw(std::string_view text, float size, bool bold) {
+    return measure_as_is(text, size, bold);
+}
+
 float Fonts::measure_as_is(std::string_view text, float size, bool bold) {
     float width = 0;
     char32_t previous = 0;
@@ -337,6 +341,10 @@ void Fonts::draw_centered(char32_t codepoint, float cx, float cy, float size, Co
 float Fonts::draw(std::string_view text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {
     if (m_language)
         text = (*m_language)(text); // the language's words (fe_lang.h)
+    return draw_raw(text, x, y, size, color, align, bold, max_width);
+}
+
+float Fonts::draw_raw(std::string_view text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {
     std::vector<char32_t> codepoints = decode(text);
     const auto width_of = [&](const std::vector<char32_t> &cps) {
         float w = 0;

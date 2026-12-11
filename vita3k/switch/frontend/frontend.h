@@ -141,6 +141,8 @@ struct LibraryItem {
     bool blocked = false; // installing it would fail (no licence, no game for an update)
     bool download = false; // not a file here: installing it downloads it (path names what)
     bool folder = false; // a game dumped as its folder (NoNpDrm, FAGDec), not a file
+    std::string source; // optional source tag ("USB · Drive", "SMB · Share"), empty for SD
+    bool can_delete = true; // false for USB, SMB, and custom user scan folders
 };
 
 struct Library {
@@ -317,6 +319,68 @@ std::string bring_over_path(const std::vector<std::string> &left);
 // False when `path` is not a bring over; `left` gets what stays behind.
 bool parse_bring_over_path(const std::string &path, std::vector<std::string> &left);
 
+// File Explorer (SD, USB, SMB) and Library scan folders.
+struct ExplorerUsb {
+    std::string id;
+    std::string label;
+    std::string fs_name;
+    std::string root_path; // e.g. "ums0:/"
+    uint64_t capacity = 0;
+};
+
+struct ExplorerSmb {
+    std::string id;
+    std::string name;
+    std::string server;
+    std::string share;
+    std::string path;
+    std::string user;
+    std::string password;
+    std::string domain;
+    bool auto_mount = true;
+    int state = 0; // 0 disconnected, 1 connecting, 2 connected, 3 failed
+    std::string error;
+    std::string root_path;   // e.g. "vsmb_pc:/"
+    std::string browse_path; // e.g. "vsmb_pc:/PSVita"
+};
+
+struct ExplorerScanFolder {
+    int source = 0; // 0 SD, 1 USB, 2 SMB
+    std::string label;
+    std::string resolved_path; // empty when USB unplugged or SMB disconnected
+    bool builtin = false;
+};
+
+struct ExplorerEntry {
+    std::string name;
+    std::string path;
+    std::string kind;   // "", "PKG", "VPK", "ZIP", "7Z", "VCI", "PUP", "SYS", "GAME"
+    std::string detail; // title ID, "NoNpDrm dump", "work.bin next to file", etc.
+    uint64_t size = 0;
+    bool directory = false;
+    bool installable = false; // direct installable file or detected Vita dump folder
+    bool game_dump = false;
+    bool scanned = false; // subfolder currently in Library scan list
+};
+
+struct ExplorerState {
+    std::vector<ExplorerUsb> usb;
+    std::vector<ExplorerSmb> smb;
+    std::vector<ExplorerScanFolder> scan_folders;
+    uint64_t generation = 0;
+};
+
+struct ExplorerListing {
+    std::string path;
+    std::string error;
+    std::vector<ExplorerEntry> entries;
+    bool busy = false;
+    bool is_builtin_scan = false;
+    bool is_custom_scan = false;
+    bool can_scan = false;
+    bool has_installables = false;
+};
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -462,6 +526,22 @@ public:
     // and cannot start: 0 it is not, 1 it is and its work.bin is there to decrypt
     // it with (folder: where it is, for the installer), 2 it is without one.
     virtual int app_encryption(const std::string &title_id, std::string &folder) { return 0; }
+
+    // File Explorer (SD, USB, SMB) and custom Library scan folders.
+    virtual bool explorer_available() { return false; }
+    virtual uint64_t explorer_generation() { return 0; }
+    virtual ExplorerState explorer_state() { return {}; }
+    virtual void explorer_browse(const std::string &path) {}
+    virtual bool explorer_take_listing(ExplorerListing &out) { return false; }
+    virtual bool explorer_toggle_scan(const std::string &path) { return false; }
+    virtual bool explorer_remove_scan(size_t custom_index) { return false; }
+    virtual bool explorer_eject_usb(const std::string &volume_id, std::string &error) { return false; }
+    virtual void explorer_smb_connect(const std::string &id) {}
+    virtual bool explorer_smb_disconnect(const std::string &id, std::string &error) { return false; }
+    virtual void explorer_smb_save_and_test(const ExplorerSmb &share) {}
+    virtual bool explorer_smb_test_done(bool &ok, std::string &message, std::string &saved_id) { return false; }
+    virtual void explorer_smb_cancel() {}
+    virtual bool explorer_smb_delete(const std::string &id) { return false; }
 };
 
 struct AppInfo {
@@ -510,10 +590,11 @@ enum class Action { launch, install, exit, restart };
 struct Result {
     Action action = Action::exit;
     std::string title_id;
-    std::string install_path; // install: one file from the Library (empty: everything)
+    std::string install_path; // install: one file or folder (empty: install all waiting)
     bool from_store = false; // install: the Store's download (back to the Store after)
     bool from_setup = false; // install: what setup's end brings (back to the games after, not the Library)
     std::string store_theme; // install: a theme from the Store (StoreTheme::line), its page after
+    std::string install_zrif; // optional zRIF typed from File Explorer for a .pkg
 };
 
 // "•••• 1a2b": a secret setting as its list shows it.
