@@ -200,7 +200,7 @@ public:
 struct AttributeInformation {
     uint16_t location;
     SceGxmParameterType gxm_type;
-    uint8_t component_count;
+    uint16_t component_count;
     // this is needed for Vulkan as it doesn't implicitly convert between integers and floats and between signed and unsigned
     bool is_integer;
     // only meaningful is is_integer is true
@@ -216,7 +216,7 @@ struct AttributeInformation {
         , regformat(false) {
     }
 
-    explicit AttributeInformation(uint16_t loc, SceGxmParameterType type, uint8_t count, bool is_integer, bool is_signed, bool regformat)
+    explicit AttributeInformation(uint16_t loc, SceGxmParameterType type, uint16_t count, bool is_integer, bool is_signed, bool regformat)
         : location(loc)
         , gxm_type(type)
         , component_count(count)

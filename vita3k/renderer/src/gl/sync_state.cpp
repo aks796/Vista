@@ -666,7 +666,8 @@ void sync_vertex_streams_and_attributes(GLContext &context, GxmRecordState &stat
         // this is only supported for regformated attribute for now
         uint32_t array_size = 1;
         uint32_t array_element_size = 0;
-        uint8_t component_count = attribute.componentCount;
+        SceGxmAttributeFormat attribute_format = attribute.format;
+        uint32_t component_count = attribute.componentCount;
 
         if (info.regformat) {
             component_count = info.component_count;
@@ -674,15 +675,18 @@ void sync_vertex_streams_and_attributes(GLContext &context, GxmRecordState &stat
             case SCE_GXM_PARAMETER_TYPE_U8:
             case SCE_GXM_PARAMETER_TYPE_S8:
             case SCE_GXM_PARAMETER_TYPE_C10:
+                attribute_format = SCE_GXM_ATTRIBUTE_FORMAT_U8;
                 type = GL_UNSIGNED_BYTE;
                 break;
             case SCE_GXM_PARAMETER_TYPE_U16:
             case SCE_GXM_PARAMETER_TYPE_S16:
             case SCE_GXM_PARAMETER_TYPE_F16:
+                attribute_format = SCE_GXM_ATTRIBUTE_FORMAT_U16;
                 type = GL_UNSIGNED_SHORT;
                 break;
             default:
                 // U32 format
+                attribute_format = SCE_GXM_ATTRIBUTE_FORMAT_UNTYPED;
                 type = GL_UNSIGNED_INT;
                 break;
             }
@@ -695,7 +699,7 @@ void sync_vertex_streams_and_attributes(GLContext &context, GxmRecordState &stat
             if (component_count > 4) {
                 // a matrix is used as an attribute, pack everything into an array of vec4
                 array_size = (component_count + 3) / 4;
-                array_element_size = 4 * gxm::attribute_format_size(attribute.format);
+                array_element_size = 4 * gxm::attribute_format_size(attribute_format);
                 component_count = 4;
             }
         } else {

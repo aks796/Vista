@@ -1130,7 +1130,7 @@ static std::shared_ptr<const VertexInputLayout> make_vertex_input_layout(const P
         SceGxmAttributeFormat attribute_format = attribute.format;
         shader::usse::AttributeInformation info = vkvert->attribute_infos.at(attribute.regIndex);
 
-        uint8_t component_count = attribute.componentCount;
+        uint32_t component_count = attribute.componentCount;
         uint32_t source_size = component_count * gxm::attribute_format_size(attribute_format);
         // these 2 values are only used when a matrix is used as a vertex attribute
         // this is only supported for regformated attribute for now
