@@ -254,6 +254,318 @@ native_import_\name\()_end:
     bx      lr
     native_import_end sceGxmTextureGetType
 
+    native_import sceGxmTextureGetData
+    ldr     r0, [r0, #8]
+    bic     r0, r0, #3
+    bx      lr
+    native_import_end sceGxmTextureGetData
+
+    native_import sceGxmTextureSetData
+    cmp     r0, #0
+    beq     1f
+    ldr     r3, [r0, #8]
+    and     r3, r3, #3
+    bic     r2, r1, #3
+    orr     r3, r3, r2
+    str     r3, [r0, #8]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetData
+
+    native_import sceGxmTextureGetFormat
+    ldr     r1, [r0]
+    ldr     r2, [r0, #4]
+    ldr     r3, [r0, #12]
+    and     r1, r1, #0x80000000
+    and     r2, r2, #0x1F000000
+    ubfx    r3, r3, #28, #3
+    orr     r0, r1, r2
+    orr     r0, r0, r3, lsl #12
+    bx      lr
+    native_import_end sceGxmTextureGetFormat
+
+    native_import sceGxmTextureSetFormat
+    cmp     r0, #0
+    beq     1f
+    ldr     r3, [r0]
+    lsr     r2, r1, #31
+    bfi     r3, r2, #31, #1
+    str     r3, [r0]
+    ldr     r3, [r0, #4]
+    lsr     r2, r1, #24
+    bfi     r3, r2, #24, #5
+    str     r3, [r0, #4]
+    ldr     r3, [r0, #12]
+    lsr     r2, r1, #12
+    bfi     r3, r2, #28, #3
+    str     r3, [r0, #12]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetFormat
+
+    native_import sceGxmTextureGetGammaMode
+    ldr     r0, [r0]
+    and     r0, r0, #0x18000000
+    bx      lr
+    native_import_end sceGxmTextureGetGammaMode
+
+    native_import sceGxmTextureSetGammaMode
+    cmp     r0, #0
+    beq     1f
+    ldr     r3, [r0]
+    lsr     r2, r1, #27
+    bfi     r3, r2, #27, #2
+    str     r3, [r0]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetGammaMode
+
+    .macro get_texture_dim name, lin_bit, pow2_bit
+    native_import \name
+    ldr     r1, [r0, #4]
+    lsrs    r2, r1, #29
+    cmpne   r2, #2
+    beq     1f
+    ubfx    r0, r1, #\lin_bit, #12
+    add     r0, r0, #1
+    bx      lr
+1:
+    ubfx    r1, r1, #\pow2_bit, #4
+    mov     r0, #1
+    lsl     r0, r0, r1
+    bx      lr
+    native_import_end \name
+    .endm
+
+    get_texture_dim sceGxmTextureGetWidth, 12, 16
+    get_texture_dim sceGxmTextureGetHeight, 0, 0
+
+    .macro set_texture_dim name, lin_bit, pow2_bit
+    native_import \name
+    cmp     r0, #0
+    beq     9f
+    sub     r2, r1, #1
+    cmp     r2, #4096
+    bhs     9f
+    ldr     r3, [r0, #4]
+    lsr     r12, r3, #29
+    cmp     r12, #4
+    bne     1f
+    ldr     r12, [r0]
+    ubfx    r12, r12, #17, #4
+    add     r12, r12, #1
+    ands    r12, r12, #15
+    subne   r12, r12, #1
+    lsr     r12, r1, r12
+    cmp     r12, #32
+    blo     9f
+    b       2f
+1:
+    tst     r12, #5
+    bne     2f
+    tst     r1, r2
+    bne     9f
+    clz     r2, r1
+    rsb     r2, r2, #31
+    bfi     r3, r2, #\pow2_bit, #4
+    str     r3, [r0, #4]
+    mov     r0, #0
+    bx      lr
+2:
+    bfi     r3, r2, #\lin_bit, #12
+    str     r3, [r0, #4]
+    mov     r0, #0
+    bx      lr
+9:
+    native_import_end \name
+    .endm
+
+    set_texture_dim sceGxmTextureSetWidth, 12, 16
+    set_texture_dim sceGxmTextureSetHeight, 0, 0
+
+    native_import sceGxmTextureGetLodBias
+    cmp     r0, #0
+    beq     1f
+    ldr     r1, [r0, #4]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    moveq   r0, #0
+    bxeq    lr
+    ldr     r0, [r0]
+    ubfx    r0, r0, #21, #6
+    bx      lr
+1:
+    native_import_end sceGxmTextureGetLodBias
+
+    native_import sceGxmTextureGetLodMin
+    cmp     r0, #0
+    beq     1f
+    ldr     r1, [r0, #4]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    moveq   r0, #0
+    bxeq    lr
+    ldr     r1, [r0, #8]
+    ldr     r2, [r0, #12]
+    and     r1, r1, #3
+    ubfx    r0, r2, #26, #2
+    orr     r0, r0, r1, lsl #2
+    bx      lr
+1:
+    native_import_end sceGxmTextureGetLodMin
+
+    native_import sceGxmTextureGetMagFilter
+    ldr     r0, [r0]
+    ubfx    r0, r0, #12, #2
+    bx      lr
+    native_import_end sceGxmTextureGetMagFilter
+
+    native_import sceGxmTextureGetMinFilter
+    ldr     r1, [r0, #4]
+    ldr     r0, [r0]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    ubfxeq  r0, r0, #12, #2
+    ubfxne  r0, r0, #10, #2
+    bx      lr
+    native_import_end sceGxmTextureGetMinFilter
+
+    native_import sceGxmTextureGetMipFilter
+    ldr     r1, [r0, #4]
+    ldr     r0, [r0]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    moveq   r0, #0
+    andne   r0, r0, #0x200
+    bx      lr
+    native_import_end sceGxmTextureGetMipFilter
+
+    native_import sceGxmTextureGetMipmapCount
+    ldr     r1, [r0, #4]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    moveq   r0, #0
+    bxeq    lr
+    ldr     r0, [r0]
+    ubfx    r0, r0, #17, #4
+    add     r0, r0, #1
+    and     r0, r0, #15
+    bx      lr
+    native_import_end sceGxmTextureGetMipmapCount
+
+    native_import sceGxmTextureGetMipmapCountUnsafe
+    ldr     r0, [r0]
+    ubfx    r0, r0, #17, #4
+    add     r0, r0, #1
+    and     r0, r0, #15
+    bx      lr
+    native_import_end sceGxmTextureGetMipmapCountUnsafe
+
+    native_import sceGxmTextureSetMipmapCount
+    check_texture 1f
+    cmp     r1, #13
+    bhi     1f
+    sub     r2, r1, #1
+    ldr     r3, [r0]
+    bfi     r3, r2, #17, #4
+    str     r3, [r0]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetMipmapCount
+
+    native_import sceGxmTextureGetNormalizeMode
+    ldr     r0, [r0, #12]
+    and     r0, r0, #0x80000000
+    bx      lr
+    native_import_end sceGxmTextureGetNormalizeMode
+
+    native_import sceGxmTextureSetPalette
+    cmp     r0, #0
+    beq     1f
+    tst     r1, #0x3F
+    bne     1f
+    ldr     r3, [r0, #12]
+    lsr     r2, r1, #6
+    bfi     r3, r2, #0, #26
+    str     r3, [r0, #12]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetPalette
+
+    native_import sceGxmTextureGetStride
+    ldr     r1, [r0, #4]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    movne   r0, #0
+    bxne    lr
+    ldr     r1, [r0]
+    ubfx    r0, r1, #9, #3
+    ubfx    r2, r1, #17, #10
+    ubfx    r3, r1, #1, #2
+    orr     r0, r0, r2, lsl #3
+    orr     r0, r0, r3, lsl #13
+    add     r0, r0, #1
+    lsl     r0, r0, #2
+    bx      lr
+    native_import_end sceGxmTextureGetStride
+
+    native_import sceGxmTextureSetStride
+    cmp     r0, #0
+    beq     9f
+    ldr     r3, [r0, #4]
+    lsr     r3, r3, #29
+    cmp     r3, #6
+    bne     9f
+    tst     r1, #3
+    bne     9f
+    lsr     r2, r1, #2
+    sub     r2, r2, #1
+    cmp     r2, #0x8000
+    bhs     9f
+    ldr     r3, [r0]
+    bfi     r3, r2, #9, #3
+    lsr     r12, r2, #3
+    bfi     r3, r12, #17, #10
+    lsr     r12, r2, #13
+    bfi     r3, r12, #1, #2
+    str     r3, [r0]
+    mov     r0, #0
+    bx      lr
+9:
+    native_import_end sceGxmTextureSetStride
+
+    native_import sceGxmTextureGetUAddrMode
+    ldr     r0, [r0]
+    ubfx    r0, r0, #6, #3
+    bx      lr
+    native_import_end sceGxmTextureGetUAddrMode
+
+    native_import sceGxmTextureGetVAddrMode
+    ldr     r0, [r0]
+    ubfx    r0, r0, #3, #3
+    bx      lr
+    native_import_end sceGxmTextureGetVAddrMode
+
+    .macro get_addr_mode_safe name, first
+    native_import \name
+    ldr     r1, [r0, #4]
+    ldr     r0, [r0]
+    lsr     r1, r1, #29
+    cmp     r1, #6
+    moveq   r0, #2
+    ubfxne  r0, r0, #\first, #3
+    bx      lr
+    native_import_end \name
+    .endm
+
+    get_addr_mode_safe sceGxmTextureGetUAddrModeSafe, 6
+    get_addr_mode_safe sceGxmTextureGetVAddrModeSafe, 3
+
     native_import sceGxmTextureSetMinFilter
     check_texture 1f
     set_texture_bits 10, 2
@@ -320,11 +632,34 @@ native_import_\name\()_end:
     bx      lr
     native_import_end sceGxmProgramParameterGetArraySize
 
+    native_import sceGxmProgramParameterGetCategory
+    ldrb    r0, [r0, #PARAM_CATEGORY_TYPE]
+    and     r0, r0, #15
+    bx      lr
+    native_import_end sceGxmProgramParameterGetCategory
+
+    native_import sceGxmProgramParameterGetType
+    ldrb    r0, [r0, #PARAM_CATEGORY_TYPE]
+    lsr     r0, r0, #4
+    bx      lr
+    native_import_end sceGxmProgramParameterGetType
+
     native_import sceGxmProgramParameterGetComponentCount
     ldrb    r0, [r0, #PARAM_COMPONENTS]
     and     r0, r0, #15
     bx      lr
     native_import_end sceGxmProgramParameterGetComponentCount
+
+    native_import sceGxmProgramParameterGetContainerIndex
+    ldrb    r0, [r0, #PARAM_COMPONENTS]
+    lsr     r0, r0, #4
+    bx      lr
+    native_import_end sceGxmProgramParameterGetContainerIndex
+
+    native_import sceGxmProgramParameterGetResourceIndex
+    ldr     r0, [r0, #PARAM_RESOURCE]
+    bx      lr
+    native_import_end sceGxmProgramParameterGetResourceIndex
 
     // (buffer, parameter, first component, count, [sp] = floats)
     // Only for floats that follow each other: not for an array of float3,
@@ -409,6 +744,8 @@ native_import_\name\()_end:
     // tells the renderer
     .equ CONTEXT_CULL_MODE, 120
     .equ CONTEXT_TWO_SIDED, 124
+    .equ CONTEXT_FRAGMENT_UNIFORM_BUFFERS, 136
+    .equ CONTEXT_VERTEX_UNIFORM_BUFFERS, 196
     .equ CONTEXT_STREAMS, 296
     .equ CONTEXT_FRONT_DEPTH_FUNC, 360
     .equ CONTEXT_BACK_DEPTH_FUNC, 364
@@ -538,6 +875,24 @@ native_import_\name\()_end:
 
     native_set_texture sceGxmSetFragmentTexture, 0, CONTEXT_FRAGMENT_TEXTURES_DIRTY
     native_set_texture sceGxmSetVertexTexture, 16, CONTEXT_VERTEX_TEXTURES_DIRTY
+
+    .macro native_set_uniform_buffer name, offset
+    native_import \name
+    cmp     r0, #0
+    cmpne   r2, #0
+    beq     1f
+    cmp     r1, #14
+    bhs     1f
+    add     r3, r0, r1, lsl #2
+    str     r2, [r3, #(\offset + 4)]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end \name
+    .endm
+
+    native_set_uniform_buffer sceGxmSetFragmentUniformBuffer, CONTEXT_FRAGMENT_UNIFORM_BUFFERS
+    native_set_uniform_buffer sceGxmSetVertexUniformBuffer, CONTEXT_VERTEX_UNIFORM_BUFFERS
 
     // Thread TLS and lightweight mutexes (checked in SceLibKernel.cpp)
     .equ SCE_KERNEL_TLS_SIZE, 0x800
@@ -682,5 +1037,189 @@ native_import_\name\()_end:
     dmb     ish
 9:
     native_import_end sceKernelUnlockLwMutex
+
+    // Pure-memory SceLibKernel Clib operations: stay in guest code when the
+    // full range sits inside the identity-mapped guest window; any invalid or
+    // overflowing range falls through to Vita3K with r0-r2 intact.
+    native_import sceClibMemcpy
+    cmp     r2, #0
+    bxeq    lr
+    sub     r12, r0, #GUEST_WINDOW_START
+    adds    r12, r12, r2
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    sub     r12, r1, #GUEST_WINDOW_START
+    adds    r12, r12, r2
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    mov     r3, r0
+    subs    r2, r2, #32
+    blo     2f
+1:
+    vld1.8  {d16-d19}, [r1]!
+    subs    r2, r2, #32
+    vst1.8  {d16-d19}, [r3]!
+    bhs     1b
+2:
+    adds    r2, r2, #32
+    bxeq    lr
+    cmp     r2, #16
+    blo     3f
+    vld1.8  {d16-d17}, [r1]!
+    subs    r2, r2, #16
+    vst1.8  {d16-d17}, [r3]!
+    bxeq    lr
+3:
+    subs    r2, r2, #4
+    blo     5f
+4:
+    ldr     r12, [r1], #4
+    subs    r2, r2, #4
+    str     r12, [r3], #4
+    bhs     4b
+5:
+    adds    r2, r2, #4
+    bxeq    lr
+6:
+    ldrb    r12, [r1], #1
+    subs    r2, r2, #1
+    strb    r12, [r3], #1
+    bne     6b
+    bx      lr
+9:
+    native_import_end sceClibMemcpy
+
+    native_import sceClibMemmove
+    cmp     r2, #0
+    cmpne   r0, r1
+    bxeq    lr
+    sub     r12, r0, #GUEST_WINDOW_START
+    adds    r12, r12, r2
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    sub     r12, r1, #GUEST_WINDOW_START
+    adds    r12, r12, r2
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    sub     r12, r0, r1
+    cmp     r12, r2
+    blo     7f
+    mov     r3, r0
+    subs    r2, r2, #32
+    blo     2f
+1:
+    vld1.8  {d16-d19}, [r1]!
+    subs    r2, r2, #32
+    vst1.8  {d16-d19}, [r3]!
+    bhs     1b
+2:
+    adds    r2, r2, #32
+    bxeq    lr
+    cmp     r2, #16
+    blo     3f
+    vld1.8  {d16-d17}, [r1]!
+    subs    r2, r2, #16
+    vst1.8  {d16-d17}, [r3]!
+    bxeq    lr
+3:
+    subs    r2, r2, #4
+    blo     5f
+4:
+    ldr     r12, [r1], #4
+    subs    r2, r2, #4
+    str     r12, [r3], #4
+    bhs     4b
+5:
+    adds    r2, r2, #4
+    bxeq    lr
+6:
+    ldrb    r12, [r1], #1
+    subs    r2, r2, #1
+    strb    r12, [r3], #1
+    bne     6b
+    bx      lr
+7:
+    add     r3, r0, r2
+    add     r1, r1, r2
+    subs    r2, r2, #32
+    blo     8f
+70:
+    sub     r1, r1, #32
+    sub     r3, r3, #32
+    vld1.8  {d16-d19}, [r1]
+    subs    r2, r2, #32
+    vst1.8  {d16-d19}, [r3]
+    bhs     70b
+8:
+    adds    r2, r2, #32
+    bxeq    lr
+    cmp     r2, #16
+    blo     81f
+    sub     r1, r1, #16
+    sub     r3, r3, #16
+    vld1.8  {d16-d17}, [r1]
+    subs    r2, r2, #16
+    vst1.8  {d16-d17}, [r3]
+    bxeq    lr
+81:
+    ldrb    r12, [r1, #-1]!
+    subs    r2, r2, #1
+    strb    r12, [r3, #-1]!
+    bne     81b
+    bx      lr
+9:
+    native_import_end sceClibMemmove
+
+    native_import sceClibMemset
+    cmp     r2, #0
+    bxeq    lr
+    sub     r12, r0, #GUEST_WINDOW_START
+    adds    r12, r12, r2
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    mov     r3, r0
+    cmp     r2, #16
+    blo     3f
+    vdup.8  q8, r1
+    vmov    q9, q8
+    subs    r2, r2, #32
+    blo     2f
+1:
+    subs    r2, r2, #32
+    vst1.8  {d16-d19}, [r3]!
+    bhs     1b
+2:
+    adds    r2, r2, #32
+    bxeq    lr
+    cmp     r2, #16
+    blo     3f
+    subs    r2, r2, #16
+    vst1.8  {d16-d17}, [r3]!
+    bxeq    lr
+3:
+    and     r1, r1, #0xFF
+    orr     r1, r1, r1, lsl #8
+    orr     r1, r1, r1, lsl #16
+    subs    r2, r2, #4
+    blo     5f
+4:
+    subs    r2, r2, #4
+    str     r1, [r3], #4
+    bhs     4b
+5:
+    adds    r2, r2, #4
+    bxeq    lr
+6:
+    subs    r2, r2, #1
+    strb    r1, [r3], #1
+    bne     6b
+    bx      lr
+9:
+    native_import_end sceClibMemset
 
     .section .note.GNU-stack, "", %progbits

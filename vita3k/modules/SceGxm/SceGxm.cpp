@@ -1282,6 +1282,8 @@ static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomp
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomputed_fragment_state) == 980);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, cull_mode) == 120);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, two_sided) == 124);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, fragment_uniform_buffers) == 136);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, vertex_uniform_buffers) == 196);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, stream_data) == 296);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_depth_func) == 360);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_depth_func) == 364);
@@ -1300,7 +1302,18 @@ static_assert(offsetof(SceGxmContext, is_vert_texture_dirty) == 1104 && offsetof
 static_assert(offsetof(GxmStencilState, func) == 0 && offsetof(GxmStencilState, stencil_fail) == 4 && offsetof(GxmStencilState, depth_fail) == 8 && offsetof(GxmStencilState, depth_pass) == 12);
 static_assert(offsetof(GxmStencilState, compare_mask) == 16 && offsetof(GxmStencilState, write_mask) == 17 && offsetof(GxmStencilState, ref) == 18);
 static_assert(sizeof(StreamData) == 4 && sizeof(TextureData) == 16 && SCE_GXM_MAX_VERTEX_STREAMS == 16 && SCE_GXM_MAX_TEXTURE_UNITS == 16);
+static_assert(sizeof(UniformBuffer) == 4 && SCE_GXM_MAX_UNIFORM_BUFFERS == 14 && SCE_GXM_UNIFORM_BUFFER_OFFSET == 1);
 static_assert(offsetof(SceGxmPrecomputedVertexState, uniform_buffers) == 12 && SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX == 0);
+static_assert(offsetof(SceGxmProgramParameter, array_size) == 8 && offsetof(SceGxmProgramParameter, resource_index) == 12);
+static_assert([]() constexpr {
+    SceGxmProgramParameter p{};
+    p.category = static_cast<SceGxmParameterCategory>(15);
+    p.type = static_cast<SceGxmParameterType>(0);
+    p.component_count = 15;
+    p.container_index = 0;
+    const auto b = std::bit_cast<std::array<uint8_t, 16>>(p);
+    return b[4] == 0x0F && b[5] == 0x0F;
+}());
 #pragma GCC diagnostic pop
 #endif
 

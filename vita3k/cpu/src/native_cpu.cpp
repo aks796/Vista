@@ -41,7 +41,7 @@ void native_fault_entry();
 
 // Offset of this program's libnx TLS slot within a thread's TLS block: the
 // exit entries find the running thread's NativeContext there.
-uint32_t native_cpu_tls_offset = 0;
+__attribute__((used)) uint32_t native_cpu_tls_offset = 0;
 }
 
 static s32 g_tls_slot = -1;
@@ -367,6 +367,34 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
 
 #define NATIVE_IMPORTS(code)                                              \
     code(0xF65D4917, sceGxmTextureGetType)                                \
+    code(0x5341BD46, sceGxmTextureGetData)                                \
+    code(0x855814C4, sceGxmTextureSetData)                                \
+    code(0xE868D2B3, sceGxmTextureGetFormat)                              \
+    code(0xFC943596, sceGxmTextureSetFormat)                              \
+    code(0xF23FCE81, sceGxmTextureGetGammaMode)                           \
+    code(0xA6D9F4DA, sceGxmTextureSetGammaMode)                           \
+    code(0x126A3EB3, sceGxmTextureGetWidth)                               \
+    code(0x5420A086, sceGxmTextureGetHeight)                              \
+    code(0x2EA178BE, sceGxmTextureSetWidth)                               \
+    code(0x5A690B60, sceGxmTextureSetWidth)                               \
+    code(0xAEE7FDD1, sceGxmTextureSetHeight)                              \
+    code(0x1B20D5DF, sceGxmTextureSetHeight)                              \
+    code(0x2DE55DA5, sceGxmTextureGetLodBias)                             \
+    code(0xBE524A2C, sceGxmTextureGetLodMin)                              \
+    code(0xAE7FBB51, sceGxmTextureGetMagFilter)                           \
+    code(0x920666C6, sceGxmTextureGetMinFilter)                           \
+    code(0xCE94CA15, sceGxmTextureGetMipFilter)                           \
+    code(0xF7B7B1E4, sceGxmTextureGetMipmapCount)                         \
+    code(0x4CC42929, sceGxmTextureGetMipmapCountUnsafe)                   \
+    code(0xD2DC4643, sceGxmTextureSetMipmapCount)                         \
+    code(0x512BB86C, sceGxmTextureGetNormalizeMode)                       \
+    code(0xDD6AABFA, sceGxmTextureSetPalette)                             \
+    code(0xB0BD52F3, sceGxmTextureGetStride)                              \
+    code(0x58D0EB0A, sceGxmTextureSetStride)                              \
+    code(0x2AE22788, sceGxmTextureGetUAddrMode)                           \
+    code(0xC037DA83, sceGxmTextureGetUAddrModeSafe)                       \
+    code(0x46136CA9, sceGxmTextureGetVAddrMode)                           \
+    code(0xD2F0D9C1, sceGxmTextureGetVAddrModeSafe)                       \
     code(0x416764E3, sceGxmTextureSetMinFilter)                           \
     code(0xFA695FD7, sceGxmTextureSetMagFilter)                           \
     code(0x1CA9FE0B, sceGxmTextureSetMipFilter)                           \
@@ -375,7 +403,11 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     code(0x4281763E, sceGxmTextureSetUAddrMode)                           \
     code(0x126CDAA3, sceGxmTextureSetVAddrMode)                           \
     code(0xDBA8D061, sceGxmProgramParameterGetArraySize)                  \
+    code(0x1997DC17, sceGxmProgramParameterGetCategory)                   \
+    code(0x7B9023C3, sceGxmProgramParameterGetType)                       \
     code(0xBD2998D1, sceGxmProgramParameterGetComponentCount)             \
+    code(0xBB58267D, sceGxmProgramParameterGetContainerIndex)             \
+    code(0x5C79D59A, sceGxmProgramParameterGetResourceIndex)              \
     code(0x65DD0C84, sceGxmSetUniformDataF)                               \
     code(0xB7626A93, sceGxmSetPrecomputedVertexState)                     \
     code(0xF8952750, sceGxmSetPrecomputedFragmentState)                   \
@@ -397,6 +429,8 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     code(0x895DF2E9, sceGxmSetVertexStream)                               \
     code(0x29C34DF5, sceGxmSetFragmentTexture)                            \
     code(0x9EB4380F, sceGxmSetVertexTexture)                              \
+    code(0xEA0FC310, sceGxmSetFragmentUniformBuffer)                      \
+    code(0xC68015E4, sceGxmSetVertexUniformBuffer)                        \
     code(0x0FB972F9, sceKernelGetThreadId)                                \
     code(0xB295EB61, sceKernelGetTLSAddr)                                 \
     code(0x46E7BE7B, sceKernelLockLwMutex)                                \
@@ -407,7 +441,10 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     code(0x9EF798C1, sceKernelTryLockLwMutex)                             \
     code(0x91FA6614, sceKernelUnlockLwMutex)                              \
     code(0x499EA781, sceKernelUnlockLwMutex)                              \
-    code(0x120AFC8C, sceKernelUnlockLwMutex)
+    code(0x120AFC8C, sceKernelUnlockLwMutex)                              \
+    code(0x14E9DBD7, sceClibMemcpy)                                       \
+    code(0x736753C8, sceClibMemmove)                                      \
+    code(0x632980D7, sceClibMemset)
 
 extern "C" {
 #define NATIVE_IMPORT(nid, name) extern const uint32_t native_import_##name[], native_import_##name##_end[];
