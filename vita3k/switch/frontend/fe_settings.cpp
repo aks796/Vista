@@ -80,8 +80,8 @@ std::vector<SettingsPage> settings_template(bool game) {
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
     pages.push_back({ "Graphics", {
         option("backend-renderer", "Renderer", { { "Deko3D", "Deko3D" }, { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
-        // LSFG, with Lossless.dll on the card (the host locks it without). The quick menu then turns the
-        // generated frames on and off during play, and each game starts as it was left.
+        // LSFG, with Lossless.dll on the card (the host locks it without). When on for a game, frame
+        // generation starts active and can be toggled live from the quick menu.
         option("switch-lsfg-enabled", "Frame generation", ON_OFF),
         frame_generation_quality,
         // Docked takes the docked one when a game starts, handheld the handheld one.

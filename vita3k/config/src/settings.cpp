@@ -40,8 +40,6 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.switch_lsfg_flow_scale = cfg.switch_lsfg_flow_scale;
     current.switch_lsfg_performance = cfg.switch_lsfg_performance;
     current.switch_lsfg_120hz = cfg.switch_lsfg_120hz;
-    // A game's own, never a global one
-    current.switch_lsfg_on_start = false;
     current.modules_mode = cfg.modules_mode;
     current.lle_modules = cfg.lle_modules;
     current.backend_renderer = cfg.backend_renderer;
@@ -257,8 +255,6 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
             out.switch_lsfg_performance = value.as_bool(true);
         if (const auto value = cpu.attribute("switch-lsfg-120hz"); !value.empty())
             out.switch_lsfg_120hz = value.as_bool(false);
-        if (const auto value = cpu.attribute("switch-lsfg-on-start"); !value.empty())
-            out.switch_lsfg_on_start = value.as_bool(false);
     }
 
     if (!config_child.child("gpu").empty()) {
@@ -388,7 +384,6 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     cpu_child.append_attribute("switch-lsfg-flow-scale") = cc.switch_lsfg_flow_scale;
     cpu_child.append_attribute("switch-lsfg-performance") = cc.switch_lsfg_performance;
     cpu_child.append_attribute("switch-lsfg-120hz") = cc.switch_lsfg_120hz;
-    cpu_child.append_attribute("switch-lsfg-on-start") = cc.switch_lsfg_on_start;
 
     auto gpu_child = config_child.append_child("gpu");
     gpu_child.append_attribute("backend-renderer") = cc.backend_renderer.c_str();

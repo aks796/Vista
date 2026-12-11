@@ -2909,13 +2909,6 @@ public:
                 if (setting.text && setting.key == "psn-online-id" && !setting.choices.empty())
                     rename_user(setting.choices[0].value);
         Config::CurrentConfig values = global_current(m_emuenv);
-        // What the quick menu's frame generation button left for the game isn't on these pages: it stays
-        if (game) {
-            m_writer.wait(); // a save still going to the card
-            Config::CurrentConfig own{};
-            if (config::load_custom_config(own, m_emuenv.config_path, app_path_of(scope.title_id)))
-                values.switch_lsfg_on_start = own.switch_lsfg_on_start;
-        }
         for (const vfe::SettingsPage &page : scope.pages)
             for (const vfe::Setting &setting : page.settings) {
                 if (setting.choices.empty())
@@ -5099,13 +5092,13 @@ static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup 
 // list and is reverted in the live config. Changes are transient - the launcher
 // owns config.yml and rewrites it on every launch.
 enum LiveSetting {
-    LIVE_SCREEN_FILTER = 0,
-    LIVE_FSR_SHARPNESS,
-    LIVE_VSYNC,
-    LIVE_STRETCH,
-    LIVE_VBLANK_RATE,
-    LIVE_SURFACE_SYNC,
+    LIVE_SURFACE_SYNC = 0,
     LIVE_SURFACE_SYNC_COVERS,
+    LIVE_SCREEN_FILTER,
+    LIVE_FSR_SHARPNESS,
+    LIVE_STRETCH,
+    LIVE_VSYNC,
+    LIVE_VBLANK_RATE,
     LIVE_AUDIO_VOLUME,
     LIVE_SWAP_AB,
     LIVE_SWAP_SHOULDERS,
@@ -6676,12 +6669,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             close_menu();
                             break;
                         case QUICK_MENU_FRAME_GEN: {
-                            // Remembered for this game, as Spectra's button: the game starts with
-                            // it as left, written to its own settings when the menu is left. Every
-                            // other game and the global setting stay as they were.
+                            // Toggles frame generation live during play and saves it to this game's
+                            // own settings when the menu is left. Other games and the global setting
+                            // stay as they were.
                             const bool on = !switch_lsfg_enabled(*emuenv);
                             if (switch_request_lsfg(*emuenv, on)) {
-                                emuenv->cfg.current_config.switch_lsfg_on_start = on;
+                                emuenv->cfg.current_config.switch_lsfg_enabled = on;
                                 live_settings_dirty = true;
                                 LOG_INFO("Quick menu: frame generation {} for {}", on ? "on" : "off", emuenv->io.app_path);
                             }

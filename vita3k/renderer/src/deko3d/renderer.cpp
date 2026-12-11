@@ -173,10 +173,9 @@ bool DKState::create(const Config &config) {
     write_sampler(LINEAR_SAMPLER_SLOT, clamp_sampler);
 
     // before the swapchain, which depends on it
-    // Ready when frame generation is on in Settings for every game or for this one; on from the start
-    // in a game the quick menu's button turned it on in
-    lsfg::begin_session(config.switch_lsfg_enabled || config.current_config.switch_lsfg_enabled,
-        config.current_config.switch_lsfg_on_start, config.current_config.switch_lsfg_flow_scale,
+    // Enabled for this game (inherits from global when the game has no custom settings)
+    lsfg::begin_session(config.current_config.switch_lsfg_enabled,
+        config.current_config.switch_lsfg_enabled, config.current_config.switch_lsfg_flow_scale,
         config.current_config.switch_lsfg_performance, config.current_config.switch_lsfg_120hz);
     if (!shader_cache.init() || !screen_renderer.create())
         return false;

@@ -81,9 +81,6 @@ struct Config {
         float switch_lsfg_flow_scale = VITA3K_DEFAULT_LSFG_FLOW_SCALE;
         bool switch_lsfg_performance = true;
         bool switch_lsfg_120hz = false;
-        // Turned on for this game with the quick menu's button: on from its start. Only a game's own
-        // settings have it.
-        bool switch_lsfg_on_start = false;
         int modules_mode = ModulesMode::AUTOMATIC;
         std::vector<std::string> lle_modules = {};
         std::string audio_backend = "SDL";
