@@ -173,12 +173,18 @@ struct SyncSignalRequest {
     uint32_t timestamp;
 };
 
+struct ColorSurfaceCacheInfo;
+
 // copy what the GPU wrote to guest memory
 struct BufferSyncRequest {
     Address location;
     const uint8_t *source;
     uint32_t size;
     renderer::texture::ReadbackRows rows;
+    ColorSurfaceCacheInfo *cache_info = nullptr;
+    uint32_t generation = 0;
+    uint32_t sync_generation = 0;
+    bool partial = false;
 };
 
 // write the visibility buffer entries of a scene
@@ -191,12 +197,12 @@ struct ReadbackDoneRequest {
     uint64_t head;
 };
 
-struct ColorSurfaceCacheInfo;
-
 struct PostSurfaceSyncRequest {
     ColorSurfaceCacheInfo *cache_info;
-    // drops the request if the surface was destroyed or bound again since
+    // drops the request if the surface was destroyed since
     uint32_t generation;
+    // skips recording synced_hash if the surface was bound again since
+    uint32_t sync_generation;
     DkScissor rect;
     // in the format of its image
     const uint8_t *source;

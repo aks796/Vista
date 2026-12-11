@@ -26,6 +26,7 @@
 #include <renderer/texture/packed.h>
 #include <renderer/texture/readback.h>
 #include <mem/functions.h>
+#include <mem/state.h>
 
 #include <gxm/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
@@ -253,18 +254,30 @@ ColorSurfaceCacheInfo::~ColorSurfaceCacheInfo() {
     sws_freeContext(sws_context);
 }
 
-std::optional<BufferSyncRequest> ColorSurfaceCacheInfo::get_synced_range() const {
+std::optional<BufferSyncRequest> ColorSurfaceCacheInfo::get_synced_range() {
     const uint32_t bytes_per_pixel = gxm::bits_per_pixel(format) / 8;
     const renderer::texture::ReadbackRows rows{ stride_bytes, synced_rect.extent.width * bytes_per_pixel, synced_rect.extent.height };
     const auto size = rows.span_size();
     if (!size)
         return std::nullopt;
-    return BufferSyncRequest{ data.address() + synced_rect.offset.y * stride_bytes + synced_rect.offset.x * bytes_per_pixel, *size, rows };
+    // Surfaces that also queue a PostSurfaceSyncRequest record their hash after
+    // that conversion completes rather than on the raw buffer copy.
+    ColorSurfaceCacheInfo *const tracked = need_post_surface_sync ? nullptr : this;
+    return BufferSyncRequest{
+        data.address() + synced_rect.offset.y * stride_bytes + synced_rect.offset.x * bytes_per_pixel,
+        *size,
+        rows,
+        tracked,
+        generation,
+        sync_generation,
+        sync_rect_only && writeback_partial
+    };
 }
 
 PostSurfaceSyncRequest::PostSurfaceSyncRequest(ColorSurfaceCacheInfo &surface)
     : cache_info(&surface)
     , generation(surface.generation)
+    , sync_generation(surface.sync_generation)
     , rect(surface.synced_rect)
     , partial(surface.sync_rect_only && surface.writeback_partial) {
 }
@@ -294,10 +307,24 @@ static vk::Image typeless_read_source(const ColorSurfaceCacheInfo &info) {
 void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
     vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
 
+#ifdef VITA3K_IDENTITY_MEMORY
+    disarm_write_watch(info);
+    info.last_write_watch_frame = 0;
+    info.consecutive_write_watch_hits = 0;
+#endif
     {
         const std::lock_guard<std::mutex> lock(post_sync_mutex);
         info.generation++;
+        info.sync_generation++;
+#ifdef __SWITCH__
+        info.synced_hash_valid = false;
+#endif
     }
+#ifdef __SWITCH__
+    info.hash_checked_scene = 0;
+#endif
+    if (transfer_source_image == info.texture.image)
+        transfer_source_image = nullptr;
 
     // don't forget to destroy in the right order
     for (auto &casted : info.casted_textures) {
@@ -489,6 +516,11 @@ void VKSurfaceCache::cleanup() {
 
     for (auto &item : color_surface_queue.items) {
         auto &info = item.content;
+#ifdef VITA3K_IDENTITY_MEMORY
+        disarm_write_watch(info);
+        info.last_write_watch_frame = 0;
+        info.consecutive_write_watch_hits = 0;
+#endif
         for (auto &casted : info.casted_textures) {
             if (casted.reinterpret_view) {
                 state.device.destroy(casted.reinterpret_view);
@@ -762,6 +794,106 @@ bool VKSurfaceCache::load_guest_content(const MemState &mem, ColorSurfaceCacheIn
     return true;
 }
 
+#ifdef __SWITCH__
+bool VKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, const uint64_t scene_timestamp) {
+    if (*info.dirty)
+        return true;
+
+    bool hash_valid = false;
+    uint64_t expected_hash = 0;
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        hash_valid = info.synced_hash_valid;
+        expected_hash = info.synced_hash;
+    }
+    if (hash_valid && info.hash_checked_scene != scene_timestamp) {
+        info.hash_checked_scene = scene_timestamp;
+        if (hash_synced_surface(mem, info) != expected_hash)
+            *info.dirty = true;
+    }
+    return *info.dirty;
+}
+#endif
+
+#ifdef VITA3K_IDENTITY_MEMORY
+void VKSurfaceCache::arm_write_watch(MemState &mem, ColorSurfaceCacheInfo &info) {
+    if (!write_watch_enabled || can_mprotect_mapped_memory || info.write_watch_armed || !info.data)
+        return;
+    // Active full surface sync writes back on the wait thread and tracks CPU writes via synced_hash.
+    if (!state.disable_surface_sync && info.need_surface_sync && *info.need_surface_sync && !info.writeback_partial)
+        return;
+    constexpr uint64_t frames_between_draws = 4;
+    if (info.consecutive_write_watch_hits >= 3 && info.last_write_watch_frame + frames_between_draws >= state.frame_timestamp)
+        return;
+    if (info.format != SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 || info.tiling == SurfaceTiling::Swizzled)
+        return;
+    const uint32_t rows = info.tiling == SurfaceTiling::Tiled ? align<uint32_t>(info.original_height, renderer::texture::SURFACE_TILE_SIZE) : info.original_height;
+    const uint32_t size = info.stride_bytes * rows;
+    constexpr uint32_t MAX_COMPARED_SIZE = MiB(1);
+    if (size == 0 || size > MAX_COMPARED_SIZE || !is_valid_addr_range_size(mem, info.data.address(), size))
+        return;
+    const Address surf_start = info.data.address();
+    const Address surf_end = surf_start + size;
+    const Address addr_start = align(surf_start, mem.host_page_size);
+    const Address addr_end = align_down(surf_end, mem.host_page_size);
+    if (addr_end <= addr_start)
+        return;
+
+    if (!info.write_watch)
+        info.write_watch = std::make_shared<SurfaceWriteWatch>();
+    const uint64_t gen = ++info.write_watch_gen;
+    info.write_watch->active_generation.store(gen, std::memory_order_release);
+    info.write_watch_start = addr_start;
+    info.write_watch_end = addr_end;
+    info.write_watch_armed = true;
+
+    add_protect(mem, addr_start, addr_end - addr_start, MemPerm::ReadOnly,
+        [watch = info.write_watch, gen, addr_start, addr_end](Address vaddr, bool write) {
+            if (watch->active_generation.load(std::memory_order_acquire) == gen) {
+                watch->lifted_generation.store(gen, std::memory_order_release);
+                if (write && vaddr >= addr_start && vaddr < addr_end)
+                    watch->written_generation.store(gen, std::memory_order_release);
+            }
+            return true;
+        });
+}
+
+bool VKSurfaceCache::consume_write_watch(ColorSurfaceCacheInfo &info) {
+    if (!info.write_watch_armed || !info.write_watch)
+        return false;
+    if (info.write_watch->written_generation.load(std::memory_order_acquire) == info.write_watch_gen) {
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+        info.write_watch_armed = false;
+        if (info.last_write_watch_frame != 0 && state.frame_timestamp <= info.last_write_watch_frame + 1) {
+            if (info.consecutive_write_watch_hits < 255)
+                info.consecutive_write_watch_hits++;
+        } else {
+            info.consecutive_write_watch_hits = 1;
+        }
+        info.last_write_watch_frame = state.frame_timestamp;
+        return true;
+    }
+    if (info.write_watch->lifted_generation.load(std::memory_order_acquire) == info.write_watch_gen) {
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+        info.write_watch_armed = false;
+    }
+    return false;
+}
+
+void VKSurfaceCache::disarm_write_watch(ColorSurfaceCacheInfo &info, MemState *mem) {
+    if (info.write_watch)
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+    const bool was_armed = info.write_watch_armed;
+    const Address start = info.write_watch_start;
+    const Address end = info.write_watch_end;
+    info.write_watch_armed = false;
+    info.write_watch_start = 0;
+    info.write_watch_end = 0;
+    if (was_armed && mem && end > start)
+        prepare_guest_write(*mem, start, end - start);
+}
+#endif
+
 SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color) {
     // Create the key to access the cache struct
     const uint32_t address = color->data.address();
@@ -841,6 +973,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         const bool invalidated = cache_probably_freed || surface_stat_changed || !addr_in_range_of_cache;
         if (invalidated) {
             destroy_surface(info);
+            info.data = Ptr<void>(0);
             color_address_lookup.erase(ite);
             color_surface_queue.set_as_lru(&info);
         } else {
@@ -849,11 +982,43 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             info.bound_height = static_cast<uint16_t>(std::min<uint32_t>(original_height, info.original_height));
             update_rendered_extent(info);
 
-            if (info.data && *info.dirty)
+            bool guest_modified = *info.dirty;
+#ifdef VITA3K_IDENTITY_MEMORY
+            const bool watch_hit = consume_write_watch(info);
+            if (watch_hit)
+                guest_modified = true;
+#endif
+#ifdef __SWITCH__
+            constexpr uint32_t MAX_COMPARED_SIZE = MiB(1);
+            if (!guest_modified && (!drawn_recently || info.total_bytes <= MAX_COMPARED_SIZE))
+                guest_modified = check_synced_surface_dirty(mem, info, context->scene_timestamp);
+#endif
+
+            if (info.data && *info.dirty && can_mprotect_mapped_memory)
                 protect_surface(mem, info);
             *info.dirty = false;
+            {
+                const std::lock_guard<std::mutex> lock(post_sync_mutex);
+                info.sync_generation++;
 #ifdef __SWITCH__
-            info.synced_hash_valid = false;
+                info.synced_hash_valid = false;
+#endif
+            }
+
+            if (guest_modified) {
+                if (std::ranges::find(cpu_surfaces_changed, info.data.address()) != cpu_surfaces_changed.end())
+                    state.drain_request_queue(true);
+                info.texture.transition_to(context->prerender_cmd, vkutil::ImageLayout::TransferDst);
+                load_guest_content(mem, info, context->prerender_cmd);
+                info.texture.transition_to(context->prerender_cmd, vkutil::ImageLayout::ColorAttachmentReadWrite);
+                for (auto &casted : info.casted_textures)
+                    casted.scene_timestamp = 0;
+                info.raw_image_filled = false;
+                info.mipmap_scene = 0;
+            }
+#ifdef VITA3K_IDENTITY_MEMORY
+            if (!info.write_watch_armed && (!drawn_recently || watch_hit))
+                arm_write_watch(mem, info);
 #endif
 
             last_written_surface = &info;
@@ -886,6 +1051,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     color_surface_queue.set_as_mru(&info_added);
     info_added.last_frame_rendered = state.frame_timestamp;
+    info_added.last_frame_cpu_written = 0;
 
     color_address_lookup[address] = &info_added;
 
@@ -974,6 +1140,16 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.need_surface_sync.reset();
     info_added.need_surface_sync = std::make_shared<bool>(false);
     info_added.dirty = std::make_shared<bool>(false);
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        info_added.sync_generation++;
+#ifdef __SWITCH__
+        info_added.synced_hash_valid = false;
+#endif
+    }
+#ifdef __SWITCH__
+    info_added.hash_checked_scene = 0;
+#endif
     info_added.gpu_read_sync_only = false;
     info_added.gpu_read_needs_barrier = false;
     info_added.memory_read_seen = false;
@@ -986,6 +1162,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         // perform surface sync on everything
         // it is slow but well... we can't mprotect the buffer
         *info_added.need_surface_sync = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
+#ifdef VITA3K_IDENTITY_MEMORY
+        arm_write_watch(mem, info_added);
+#endif
     } else {
         protect_surface(mem, info_added);
     }
@@ -1057,16 +1236,13 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (!found)
         return std::nullopt;
 
+#ifdef VITA3K_IDENTITY_MEMORY
+    if (consume_write_watch(*ite->second))
+        *ite->second->dirty = true;
+#endif
 #ifdef __SWITCH__
-    {
-        ColorSurfaceCacheInfo &cached = *ite->second;
-        const uint64_t scene = reinterpret_cast<VKContext *>(state.context)->scene_timestamp;
-        if (cached.synced_hash_valid && !*cached.dirty && cached.hash_checked_scene != scene && state.mem) {
-            cached.hash_checked_scene = scene;
-            if (hash_synced_surface(*state.mem, cached) != cached.synced_hash)
-                *cached.dirty = true;
-        }
-    }
+    if (state.mem && check_synced_surface_dirty(*state.mem, *ite->second, reinterpret_cast<VKContext *>(state.context)->scene_timestamp))
+        return std::nullopt;
 #endif
     if (*ite->second->dirty)
         // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
@@ -1247,7 +1423,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         return { info.mip_view, info.texture.layout, info.texture.format, true };
     };
 
-    if (state.features.use_texture_viewport && base_format == info.format) {
+    if (!is_same_image && state.features.use_texture_viewport && base_format == info.format) {
         // use a texture viewport
         *texture_viewport = {
             .ratio = {
@@ -1632,11 +1808,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_cub
             continue;
         ColorSurfaceCacheInfo &info = *it->second;
 #ifdef __SWITCH__
-        if (info.synced_hash_valid && !*info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
-            info.hash_checked_scene = scene_timestamp;
-            if (hash_synced_surface(*state.mem, info) != info.synced_hash)
-                *info.dirty = true;
-        }
+        if (state.mem && check_synced_surface_dirty(*state.mem, info, scene_timestamp))
+            continue;
 #endif
         if (*info.dirty)
             continue;
@@ -2914,6 +3087,9 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync(bool scene_end) {
         if (too_soon || small_x1 <= small_x0 || small_y1 <= small_y0) {
             // Only big draws: the target stays on the GPU, as with sync off.
             last_written_surface->writeback_partial = true;
+#ifdef VITA3K_IDENTITY_MEMORY
+            arm_write_watch(context->mem, *last_written_surface);
+#endif
             switch_trace(SwitchTrace::SurfaceSyncSkip,
                 (uint32_t(last_written_surface->original_width) << 16) | last_written_surface->original_height);
             log_sync_outcome(*last_written_surface, SyncOutcome::Skipped,
@@ -3064,6 +3240,9 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync(bool scene_end) {
 
     last_written_surface->sync_rect_only = rect_only;
     last_written_surface->writeback_partial = rect_only && clamp_sync;
+#ifdef VITA3K_IDENTITY_MEMORY
+    disarm_write_watch(*last_written_surface, &context->mem);
+#endif
     switch_trace(SwitchTrace::SurfaceSync, (sync_width << 16) | sync_height);
     if (scene_end) {
         if (rect_only)
@@ -3355,6 +3534,57 @@ static void convert_synced_surface(const MemState &mem, ColorSurfaceCacheInfo *s
     }
 }
 
+#ifdef __SWITCH__
+static void copy_readback_to_guest(const MemState &mem, Address address, const uint8_t *source,
+    uint32_t size, const renderer::texture::ReadbackRows &rows) {
+    const uint32_t row_count = rows.count ? rows.count : 1;
+    const uint32_t row_stride = rows.count ? rows.stride : size;
+    const uint32_t row_bytes = rows.count ? rows.row_bytes : size;
+    for (uint32_t row = 0; row < row_count; ++row) {
+        const uint32_t row_offset = row * row_stride;
+        uint32_t copied = 0;
+        while (copied < row_bytes) {
+            const Address destination = address + row_offset + copied;
+            const uint32_t bytes = std::min<uint32_t>(row_bytes - copied, KiB(4) - destination % KiB(4));
+            memcpy(Ptr<uint8_t>(destination).get(mem), source + row_offset + copied, bytes);
+            copied += bytes;
+        }
+    }
+}
+
+void VKSurfaceCache::perform_buffer_surface_sync(const MemState &mem, const BufferSyncRequest &request, const uint8_t *source) {
+    if (!request.cache_info) {
+        copy_readback_to_guest(mem, request.location, source, request.size, request.rows);
+        return;
+    }
+
+    const std::lock_guard<std::mutex> lock(post_sync_mutex);
+    ColorSurfaceCacheInfo &surface = *request.cache_info;
+    if (surface.generation != request.generation)
+        return;
+
+    copy_readback_to_guest(mem, request.location, source, request.size, request.rows);
+
+    if (surface.sync_generation == request.sync_generation) {
+        surface.synced_hash_valid = !request.partial;
+        if (surface.synced_hash_valid)
+            surface.synced_hash = hash_synced_surface(mem, surface);
+    }
+}
+
+void VKSurfaceCache::record_buffer_sync_hash(const MemState &mem, const BufferSyncRequest &request) {
+    if (!request.cache_info)
+        return;
+    const std::lock_guard<std::mutex> lock(post_sync_mutex);
+    ColorSurfaceCacheInfo &surface = *request.cache_info;
+    if (surface.generation != request.generation || surface.sync_generation != request.sync_generation)
+        return;
+    surface.synced_hash_valid = !request.partial;
+    if (surface.synced_hash_valid)
+        surface.synced_hash = hash_synced_surface(mem, surface);
+}
+#endif
+
 void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request) {
     const std::lock_guard<std::mutex> lock(post_sync_mutex);
     ColorSurfaceCacheInfo &surface = *request.cache_info;
@@ -3366,9 +3596,11 @@ void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSu
     // Part of the target written back leaves the rest of guest memory behind
     // the GPU copy: there is nothing to compare CPU writes against, as with
     // sync off.
-    surface.synced_hash_valid = !request.partial;
-    if (surface.synced_hash_valid)
-        surface.synced_hash = hash_synced_surface(mem, surface);
+    if (surface.sync_generation == request.sync_generation) {
+        surface.synced_hash_valid = !request.partial;
+        if (surface.synced_hash_valid)
+            surface.synced_hash = hash_synced_surface(mem, surface);
+    }
 #endif
 }
 
@@ -3385,8 +3617,11 @@ void VKSurfaceCache::note_cpu_write(const Address address) {
     if (it == color_address_lookup.begin())
         return;
     --it;
-    if (it->first + it->second->total_bytes > address)
+    if (static_cast<uint64_t>(it->first) + it->second->total_bytes > address) {
         it->second->last_frame_cpu_written = state.frame_timestamp;
+        if (it->second->dirty)
+            *it->second->dirty = true;
+    }
 }
 
 vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport) {

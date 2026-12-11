@@ -234,6 +234,7 @@ void DKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 #ifdef VITA3K_IDENTITY_MEMORY
     // write tracking (mem.cpp) sees every write to the pages of a large texture
     texture_cache.init(cfg.switch_texture_protection, texture_folder(), game_id);
+    surface_cache.set_write_watch_enabled(cfg.switch_texture_protection);
 #else
     // guest writes cannot be trapped, so textures are checked with a hash
     texture_cache.init(false, texture_folder(), game_id);

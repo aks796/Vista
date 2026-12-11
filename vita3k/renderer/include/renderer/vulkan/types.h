@@ -333,6 +333,8 @@ struct PostSurfaceSyncRequest {
     ColorSurfaceCacheInfo *cache_info;
     // the surface can be destroyed or bound again before the conversion
     uint32_t generation;
+    // Raised on each render bind so an older readback cannot stamp its hash over a newer render.
+    uint32_t sync_generation;
     vk::Rect2D rect;
     // what it copied is a part that a surface-sync-max-pixels scene end picked
     bool partial;
@@ -352,6 +354,10 @@ struct BufferSyncRequest {
     Address location;
     uint32_t size;
     renderer::texture::ReadbackRows rows;
+    ColorSurfaceCacheInfo *cache_info = nullptr;
+    uint32_t generation = 0;
+    uint32_t sync_generation = 0;
+    bool partial = false;
 };
 
 // A parallel thread is handling these request and telling other waiting threads

@@ -1418,6 +1418,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     // Host: there the GPU shares guest pages, writes them without faulting,
     // and the kernel will not reprotect pages mapped for it.
     texture_cache.init(cfg.switch_texture_protection && mapping_method != MappingMethod::ExernalHost, texture_folder(), game_id);
+    surface_cache.set_write_watch_enabled(cfg.switch_texture_protection && mapping_method != MappingMethod::ExernalHost);
     buffer_trapping.page_protection = cfg.switch_buffer_protection;
     buffer_trapping.batched_clean = cfg.switch_batched_clean;
     LOG_INFO("Switch guest memory tracking: textures {}, buffers {}, cache cleaning {}",

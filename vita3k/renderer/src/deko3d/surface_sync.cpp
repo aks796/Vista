@@ -355,8 +355,10 @@ void DKSurfaceCache::note_cpu_write(const Address address) {
     if (it == color_address_lookup.begin())
         return;
     --it;
-    if (it->first + it->second->total_bytes > address)
+    if (it->first + it->second->total_bytes > address) {
         it->second->last_frame_cpu_written = state.frame_timestamp;
+        it->second->dirty = true;
+    }
 }
 
 bool DKSurfaceCache::check_for_surface(MemState &mem, Address source_address, CallbackRequestFunction &callback, Address target_address, uint32_t source_size) {
@@ -425,7 +427,7 @@ bool DKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
 
 void DKSurfaceCache::send_surface_sync(ColorSurfaceCacheInfo &surface, const BufferSyncRequest &copy) {
     if (surface.need_post_surface_sync)
-        state.request_queue.push(PostSurfaceSyncRequest{ &surface, surface.generation, surface.synced_rect, copy.source, copy.size, surface.writeback_partial });
+        state.request_queue.push(PostSurfaceSyncRequest{ &surface, surface.generation, surface.sync_generation, surface.synced_rect, copy.source, copy.size, surface.writeback_partial });
     else if (copy.size != 0)
         state.request_queue.push(copy);
 }
@@ -486,6 +488,9 @@ ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &c
         const int32_t small_y1 = has_small_draws ? to_tile(std::ceil(context->small_draw_y1 / scale), surface.original_height) : 0;
         if (small_x1 <= small_x0 || small_y1 <= small_y0 || state.frame_timestamp < surface.next_partial_sync_frame) {
             surface.writeback_partial = true;
+#ifdef VITA3K_IDENTITY_MEMORY
+            arm_write_watch(context->mem, surface);
+#endif
             return nullptr;
         }
         surface.next_partial_sync_frame = state.frame_timestamp + frames_between_syncs;
@@ -597,11 +602,18 @@ ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &c
     surface.writeback_partial = rect_only && clamp_sync;
     surface.synced_rect = DkScissor{ static_cast<uint32_t>(sync_x0), static_cast<uint32_t>(sync_y0), sync_width, sync_height };
     surface.need_post_surface_sync = is_repacked || !is_swizzle_identity;
+#ifdef VITA3K_IDENTITY_MEMORY
+    disarm_write_watch(surface, &context->mem);
+#endif
 
     copy.location = surface.data.address() + static_cast<uint32_t>(sync_y0) * surface.stride_bytes + static_cast<uint32_t>(sync_x0) * guest_bpp;
     copy.source = bytes;
     copy.size = *copied_size;
     copy.rows = copied_rows;
+    copy.cache_info = &surface;
+    copy.generation = surface.generation;
+    copy.sync_generation = surface.sync_generation;
+    copy.partial = surface.writeback_partial;
 
     last_written_surface = nullptr;
     return &surface;
@@ -676,6 +688,45 @@ static void convert_synced_surface(const MemState &mem, ColorSurfaceCacheInfo *s
     }
 }
 
+// page by page, as the rows can cross into another mapping
+static void copy_readback_to_guest(const MemState &mem, Address address, const uint8_t *source, uint32_t size, const renderer::texture::ReadbackRows &rows) {
+    const uint32_t row_count = rows.count ? rows.count : 1;
+    const uint32_t row_stride = rows.count ? rows.stride : size;
+    const uint32_t row_bytes = rows.count ? rows.row_bytes : size;
+    for (uint32_t row = 0; row < row_count; ++row) {
+        const uint32_t row_offset = row * row_stride;
+        uint32_t copied = 0;
+        while (copied < row_bytes) {
+            const Address destination = address + row_offset + copied;
+            const uint32_t bytes = std::min<uint32_t>(row_bytes - copied, KiB(4) - destination % KiB(4));
+            memcpy(Ptr<uint8_t>(destination).get(mem), source + row_offset + copied, bytes);
+            copied += bytes;
+        }
+    }
+}
+
+void DKSurfaceCache::perform_buffer_surface_sync(const MemState &mem, const BufferSyncRequest &request) {
+    const std::lock_guard<std::mutex> lock(post_sync_mutex);
+    if (request.cache_info && request.cache_info->generation != request.generation)
+        return;
+
+    const auto span = request.rows.count ? request.rows.span_size() : std::optional<uint32_t>(request.size);
+    if (!span || *span != request.size || !is_valid_addr_range_size(mem, request.location, request.size)) {
+        LOG_ERROR("Invalid surface readback range");
+        return;
+    }
+    // drop the stale cache lines
+    armDCacheFlush(const_cast<uint8_t *>(request.source), request.size);
+    copy_readback_to_guest(mem, request.location, request.source, request.size, request.rows);
+
+    if (request.cache_info && request.cache_info->sync_generation == request.sync_generation) {
+        ColorSurfaceCacheInfo &surface = *request.cache_info;
+        surface.synced_hash_valid = !request.partial;
+        if (surface.synced_hash_valid)
+            surface.synced_hash = hash_synced_surface(mem, surface);
+    }
+}
+
 void DKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request) {
     const std::lock_guard<std::mutex> lock(post_sync_mutex);
     ColorSurfaceCacheInfo &surface = *request.cache_info;
@@ -685,9 +736,11 @@ void DKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSu
     // drop the stale cache lines
     armDCacheFlush(const_cast<uint8_t *>(request.source), request.source_size);
     convert_synced_surface(mem, &surface, request.rect, request.source);
-    surface.synced_hash_valid = !request.partial;
-    if (surface.synced_hash_valid)
-        surface.synced_hash = hash_synced_surface(mem, surface);
+    if (surface.sync_generation == request.sync_generation) {
+        surface.synced_hash_valid = !request.partial;
+        if (surface.synced_hash_valid)
+            surface.synced_hash = hash_synced_surface(mem, surface);
+    }
 }
 
 bool DKSurfaceCache::read_back_now(const uint8_t *bytes, uint32_t size) {

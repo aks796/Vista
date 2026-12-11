@@ -109,23 +109,6 @@ static void read_gpu_timers(VKContext &context, uint32_t slot) {
     g_vk_gpu_busy_us.fetch_add(static_cast<uint64_t>(busy * ns / 1000.0), std::memory_order_relaxed);
     g_vk_gpu_span_us.fetch_add(static_cast<uint64_t>((last - first) * ns / 1000.0), std::memory_order_relaxed);
 }
-
-static void copy_readback_to_guest(const MemState &mem, Address address, const uint8_t *source,
-    uint32_t size, const renderer::texture::ReadbackRows &rows) {
-    const uint32_t row_count = rows.count ? rows.count : 1;
-    const uint32_t row_stride = rows.count ? rows.stride : size;
-    const uint32_t row_bytes = rows.count ? rows.row_bytes : size;
-    for (uint32_t row = 0; row < row_count; ++row) {
-        const uint32_t row_offset = row * row_stride;
-        uint32_t copied = 0;
-        while (copied < row_bytes) {
-            const Address destination = address + row_offset + copied;
-            const uint32_t bytes = std::min<uint32_t>(row_bytes - copied, KiB(4) - destination % KiB(4));
-            memcpy(Ptr<uint8_t>(destination).get(mem), source + row_offset + copied, bytes);
-            copied += bytes;
-        }
-    }
-}
 #endif
 
 void VKState::wait_thread_function(const MemState &mem) {
@@ -230,6 +213,7 @@ void VKState::wait_thread_function(const MemState &mem) {
                                // The GPU wrote guest memory directly; drop
                                // the stale CPU cache lines.
                                armDCacheFlush(Ptr<void>(request.location).get(mem), request.size);
+                               surface_cache.record_buffer_sync_hash(mem, request);
                                return;
                            }
 #endif
@@ -244,7 +228,7 @@ void VKState::wait_thread_function(const MemState &mem) {
                            mapped_buffer->invalidate(buffer_offset, request.size);
                            const auto *src = static_cast<const uint8_t *>(mapped_buffer->mapped_data) + buffer_offset;
 #ifdef __SWITCH__
-                           copy_readback_to_guest(mem, request.location, src, request.size, request.rows);
+                           surface_cache.perform_buffer_surface_sync(mem, request, src);
                            switch_trace(SwitchTrace::BufferSyncEnd);
 #else
                            auto *dst = Ptr<uint8_t>(request.location).get(mem);

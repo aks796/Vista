@@ -23,6 +23,8 @@
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -88,6 +90,14 @@ struct CastedTexture {
     vk::ImageView mip_view = nullptr;
 };
 
+#ifdef VITA3K_IDENTITY_MEMORY
+struct SurfaceWriteWatch {
+    std::atomic<uint64_t> active_generation{ 0 };
+    std::atomic<uint64_t> lifted_generation{ 0 };
+    std::atomic<uint64_t> written_generation{ 0 };
+};
+#endif
+
 struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     uint16_t width;
     uint16_t height;
@@ -107,6 +117,9 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     vk::Rect2D synced_rect;
     // Raised when the surface is destroyed, which drops the conversions still queued for it.
     uint32_t generation = 0;
+    // Raised each time the surface is bound for rendering, so an older readback cannot
+    // stamp its hash over a newer render.
+    uint32_t sync_generation = 0;
     int32_t written_x0 = INT32_MAX;
     int32_t written_y0 = INT32_MAX;
     int32_t written_x1 = 0;
@@ -194,11 +207,20 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     uint64_t hash_checked_scene = 0;
     bool synced_hash_valid = false;
 #endif
+#ifdef VITA3K_IDENTITY_MEMORY
+    std::shared_ptr<SurfaceWriteWatch> write_watch;
+    uint64_t write_watch_gen = 0;
+    Address write_watch_start = 0;
+    Address write_watch_end = 0;
+    uint64_t last_write_watch_frame = 0;
+    uint8_t consecutive_write_watch_hits = 0;
+    bool write_watch_armed = false;
+#endif
 
     ColorSurfaceCacheInfo() = default;
     ~ColorSurfaceCacheInfo();
 
-    std::optional<BufferSyncRequest> get_synced_range() const;
+    std::optional<BufferSyncRequest> get_synced_range();
 };
 
 struct DepthSurfaceView {
@@ -297,6 +319,15 @@ private:
 
     // Fills a new image, in the transfer layout, with what the game wrote itself to the memory of the surface
     bool load_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info, vk::CommandBuffer cmd_buffer);
+#ifdef __SWITCH__
+    bool check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, uint64_t scene_timestamp);
+#endif
+#ifdef VITA3K_IDENTITY_MEMORY
+    bool write_watch_enabled = false;
+    void arm_write_watch(MemState &mem, ColorSurfaceCacheInfo &info);
+    bool consume_write_watch(ColorSurfaceCacheInfo &info);
+    void disarm_write_watch(ColorSurfaceCacheInfo &info, MemState *mem = nullptr);
+#endif
 
     std::map<Address, DepthStencilSurfaceCacheInfo *> depth_address_lookup;
     std::map<Address, DepthStencilSurfaceCacheInfo *> stencil_address_lookup;
@@ -435,6 +466,10 @@ public:
 
     // Called after the render has been done
     void perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request);
+#ifdef __SWITCH__
+    void perform_buffer_surface_sync(const MemState &mem, const BufferSyncRequest &request, const uint8_t *source);
+    void record_buffer_sync_hash(const MemState &mem, const BufferSyncRequest &request);
+#endif
 
     // destroy all framebuffers associated with render_target
     // (meaning their color or depth-stencil surface is not backed by memory)
@@ -457,5 +492,11 @@ public:
     void clear_surfaces_changed() {
         cpu_surfaces_changed.clear();
     }
+
+#ifdef VITA3K_IDENTITY_MEMORY
+    void set_write_watch_enabled(bool enabled) {
+        write_watch_enabled = enabled;
+    }
+#endif
 };
 } // namespace renderer::vulkan

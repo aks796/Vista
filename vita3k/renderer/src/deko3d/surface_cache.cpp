@@ -24,6 +24,7 @@
 
 #include <gxm/functions.h>
 #include <mem/functions.h>
+#include <mem/state.h>
 #include <util/align.h>
 #include <util/change_hash.h>
 #include <util/log.h>
@@ -215,67 +216,185 @@ bool DKSurfaceCache::load_guest_content(const MemState &mem, ColorSurfaceCacheIn
     return is_loaded;
 }
 
-void DKSurfaceCache::update_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info) {
-    // with surface sync, guest writes are found with a hash
-    if (!state.disable_surface_sync || info.guest_content_frame == state.frame_timestamp || info.last_frame_rendered + FRAMES_BETWEEN_DRAWS >= state.frame_timestamp)
-        return;
+bool DKSurfaceCache::update_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info, const bool watch_triggered) {
+    // with active full surface sync, guest writes are found with a hash
+    if (!watch_triggered
+        && ((!state.disable_surface_sync && info.need_surface_sync && !info.writeback_partial)
+            || info.guest_content_frame == state.frame_timestamp
+            || info.last_frame_rendered + FRAMES_BETWEEN_DRAWS >= state.frame_timestamp))
+        return false;
     info.guest_content_frame = state.frame_timestamp;
     const uint32_t size = guest_content_size(mem, info);
     if (size == 0 || size > MAX_COMPARED_SIZE)
-        return;
+        return false;
 
     const uint8_t *const bytes = info.data.cast<const uint8_t>().get(mem);
     std::vector<uint8_t> &known = info.guest_content;
     if (known.size() != size) {
         known.assign(bytes, bytes + size);
-        return;
-    }
-    if (memcmp(known.data(), bytes, size) == 0)
-        return;
-
-    // only load what the game wrote, the rest was drawn since
-    uint32_t left = info.original_width;
-    uint32_t right = 0;
-    uint32_t top = info.original_height;
-    uint32_t bottom = 0;
-    const bool tiled = info.tiling == SurfaceTiling::Tiled;
-    const uint32_t step = tiled ? renderer::texture::SURFACE_TILE_SIZE : 1;
-    for (uint32_t y = 0; y < info.original_height; y += step) {
-        const uint8_t *const before = known.data() + y * info.stride_bytes;
-        const uint8_t *const after = bytes + y * info.stride_bytes;
-        if (memcmp(before, after, info.stride_bytes * step) == 0)
-            continue;
-        uint32_t first = 0;
-        uint32_t last = info.original_width;
-        if (!tiled) {
-            const auto differs = [&](uint32_t x) { return memcmp(before + x * sizeof(uint32_t), after + x * sizeof(uint32_t), sizeof(uint32_t)) != 0; };
-            while (first < last && !differs(first))
-                first++;
-            while (last > first && !differs(last - 1))
-                last--;
-            // only the padding after the row
-            if (first == last)
+        if (!watch_triggered)
+            return false;
+        if (!load_guest_content(mem, info, { 0, 0, info.original_width, info.original_height }))
+            return false;
+    } else if (memcmp(known.data(), bytes, size) == 0) {
+        if (!watch_triggered)
+            return false;
+        // The CPU wrote identical bytes (for example memset(0) over guest RAM
+        // that was still all zeros while surface sync was disabled).
+        if (!load_guest_content(mem, info, { 0, 0, info.original_width, info.original_height }))
+            return false;
+    } else {
+        // only load what the game wrote, the rest was drawn since
+        uint32_t left = info.original_width;
+        uint32_t right = 0;
+        uint32_t top = info.original_height;
+        uint32_t bottom = 0;
+        const bool tiled = info.tiling == SurfaceTiling::Tiled;
+        const uint32_t step = tiled ? renderer::texture::SURFACE_TILE_SIZE : 1;
+        for (uint32_t y = 0; y < info.original_height; y += step) {
+            const uint8_t *const before = known.data() + y * info.stride_bytes;
+            const uint8_t *const after = bytes + y * info.stride_bytes;
+            if (memcmp(before, after, info.stride_bytes * step) == 0)
                 continue;
+            uint32_t first = 0;
+            uint32_t last = info.original_width;
+            if (!tiled) {
+                const auto differs = [&](uint32_t x) { return memcmp(before + x * sizeof(uint32_t), after + x * sizeof(uint32_t), sizeof(uint32_t)) != 0; };
+                while (first < last && !differs(first))
+                    first++;
+                while (last > first && !differs(last - 1))
+                    last--;
+                // only the padding after the row
+                if (first == last)
+                    continue;
+            }
+            left = std::min(left, first);
+            right = std::max(right, last);
+            top = std::min(top, y);
+            bottom = y + step;
         }
-        left = std::min(left, first);
-        right = std::max(right, last);
-        top = std::min(top, y);
-        bottom = y + step;
+        known.assign(bytes, bytes + size);
+        if (left >= right || !load_guest_content(mem, info, { left, top, right - left, std::min<uint32_t>(bottom, info.original_height) - top }))
+            return false;
     }
-    known.assign(bytes, bytes + size);
-    if (left >= right || !load_guest_content(mem, info, { left, top, right - left, std::min<uint32_t>(bottom, info.original_height) - top }))
-        return;
     for (CastedTexture &casted : info.casted_textures)
         casted.scene_timestamp = 0;
     info.gpu_read_scene = 0;
     info.gpu_read_draw = 0;
+    return true;
+}
+
+#ifdef VITA3K_IDENTITY_MEMORY
+void DKSurfaceCache::arm_write_watch(MemState &mem, ColorSurfaceCacheInfo &info) {
+    if (!write_watch_enabled || info.write_watch_armed || !info.data)
+        return;
+    // Active full surface sync writes back on the wait thread and tracks CPU writes via synced_hash.
+    if (!state.disable_surface_sync && info.need_surface_sync && !info.writeback_partial)
+        return;
+    if (info.consecutive_write_watch_hits >= 3 && info.last_write_watch_frame + FRAMES_BETWEEN_DRAWS >= state.frame_timestamp)
+        return;
+    const uint32_t size = guest_content_size(mem, info);
+    if (size == 0 || size > MAX_COMPARED_SIZE)
+        return;
+    const Address surf_start = info.data.address();
+    const Address surf_end = surf_start + size;
+    const Address addr_start = align(surf_start, mem.host_page_size);
+    const Address addr_end = align_down(surf_end, mem.host_page_size);
+    if (addr_end <= addr_start)
+        return;
+
+    if (!info.write_watch)
+        info.write_watch = std::make_shared<SurfaceWriteWatch>();
+    const uint64_t gen = ++info.write_watch_gen;
+    info.write_watch->active_generation.store(gen, std::memory_order_release);
+    info.write_watch_start = addr_start;
+    info.write_watch_end = addr_end;
+    info.write_watch_armed = true;
+    info.write_watch_covers_all = (addr_start == surf_start && addr_end == surf_end);
+
+    add_protect(mem, addr_start, addr_end - addr_start, MemPerm::ReadOnly,
+        [watch = info.write_watch, gen, addr_start, addr_end](Address vaddr, bool write) {
+            if (watch->active_generation.load(std::memory_order_acquire) == gen) {
+                watch->lifted_generation.store(gen, std::memory_order_release);
+                if (write && vaddr >= addr_start && vaddr < addr_end)
+                    watch->written_generation.store(gen, std::memory_order_release);
+            }
+            return true;
+        });
+}
+
+bool DKSurfaceCache::consume_write_watch(ColorSurfaceCacheInfo &info) {
+    if (!info.write_watch_armed || !info.write_watch)
+        return false;
+    if (info.write_watch->written_generation.load(std::memory_order_acquire) == info.write_watch_gen) {
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+        info.write_watch_armed = false;
+        info.write_watch_covers_all = false;
+        if (info.last_write_watch_frame != 0 && state.frame_timestamp <= info.last_write_watch_frame + 1) {
+            if (info.consecutive_write_watch_hits < 255)
+                info.consecutive_write_watch_hits++;
+        } else {
+            info.consecutive_write_watch_hits = 1;
+        }
+        info.last_write_watch_frame = state.frame_timestamp;
+        return true;
+    }
+    if (info.write_watch->lifted_generation.load(std::memory_order_acquire) == info.write_watch_gen) {
+        // A write to another address inside a merged protection segment lifted our pages.
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+        info.write_watch_armed = false;
+        info.write_watch_covers_all = false;
+    }
+    return false;
+}
+
+void DKSurfaceCache::disarm_write_watch(ColorSurfaceCacheInfo &info, MemState *mem) {
+    if (info.write_watch)
+        info.write_watch->active_generation.store(0, std::memory_order_release);
+    const bool was_armed = info.write_watch_armed;
+    const Address start = info.write_watch_start;
+    const Address end = info.write_watch_end;
+    info.write_watch_armed = false;
+    info.write_watch_covers_all = false;
+    info.write_watch_start = 0;
+    info.write_watch_end = 0;
+    if (was_armed && mem && end > start)
+        prepare_guest_write(*mem, start, end - start);
+}
+#endif
+
+bool DKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, const uint64_t scene_timestamp) {
+    if (info.dirty)
+        return true;
+
+    bool hash_valid = false;
+    uint64_t expected_hash = 0;
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        hash_valid = info.synced_hash_valid;
+        expected_hash = info.synced_hash;
+    }
+    if (hash_valid && info.hash_checked_scene != scene_timestamp) {
+        info.hash_checked_scene = scene_timestamp;
+        if (hash_synced_surface(mem, info) != expected_hash)
+            info.dirty = true;
+    }
+    return info.dirty;
 }
 
 void DKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
+#ifdef VITA3K_IDENTITY_MEMORY
+    disarm_write_watch(info);
+    info.last_write_watch_frame = 0;
+    info.consecutive_write_watch_hits = 0;
+#endif
     {
         const std::lock_guard<std::mutex> lock(post_sync_mutex);
         info.generation++;
+        info.sync_generation++;
+        info.synced_hash_valid = false;
     }
+    info.hash_checked_scene = 0;
 
     for (auto &casted : info.casted_textures) {
         release_slot(casted.alt_gamma_slot);
@@ -331,6 +450,11 @@ void DKSurfaceCache::cleanup() {
 
     for (auto &item : color_surface_queue.items) {
         auto &info = item.content;
+#ifdef VITA3K_IDENTITY_MEMORY
+        disarm_write_watch(info);
+        info.last_write_watch_frame = 0;
+        info.consecutive_write_watch_hits = 0;
+#endif
         {
             const std::lock_guard<std::mutex> lock(post_sync_mutex);
             info.generation++;
@@ -517,6 +641,7 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         const bool invalidated = cache_probably_freed || surface_stat_changed || !addr_in_range_of_cache;
         if (invalidated) {
             destroy_surface(info);
+            info.data = Ptr<void>(0);
             color_address_lookup.erase(ite);
             color_surface_queue.set_as_lru(&info);
         } else {
@@ -525,9 +650,50 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             info.bound_height = static_cast<uint16_t>(std::min<uint32_t>(original_height, info.original_height));
             update_rendered_extent(info);
 
+            bool guest_modified = info.dirty;
+            if (!guest_modified && (!drawn_recently || info.total_bytes <= MAX_COMPARED_SIZE))
+                guest_modified = check_synced_surface_dirty(mem, info, context->scene_timestamp);
+
+            {
+                const std::lock_guard<std::mutex> lock(post_sync_mutex);
+                info.sync_generation++;
+                info.synced_hash_valid = false;
+            }
             info.dirty = false;
-            info.synced_hash_valid = false;
-            update_guest_content(mem, info);
+
+            if (guest_modified) {
+#ifdef VITA3K_IDENTITY_MEMORY
+                (void)consume_write_watch(info);
+#endif
+                if (std::ranges::find(cpu_surfaces_changed, info.data.address()) != cpu_surfaces_changed.end())
+                    state.drain_request_queue(true);
+                const uint32_t guest_size = guest_content_size(mem, info);
+                if (guest_size && load_guest_content(mem, info, { 0, 0, info.original_width, info.original_height })) {
+                    if (guest_size <= MAX_COMPARED_SIZE) {
+                        const uint8_t *const bytes = info.data.cast<const uint8_t>().get(mem);
+                        info.guest_content.assign(bytes, bytes + guest_size);
+                        info.guest_content_frame = state.frame_timestamp;
+                    }
+                    for (CastedTexture &casted : info.casted_textures)
+                        casted.scene_timestamp = 0;
+                    info.gpu_read_scene = 0;
+                    info.gpu_read_draw = 0;
+                }
+            } else {
+#ifdef VITA3K_IDENTITY_MEMORY
+                const bool watch_hit = consume_write_watch(info);
+                if (watch_hit || !info.write_watch_armed || !info.write_watch_covers_all)
+                    update_guest_content(mem, info, watch_hit);
+#else
+                update_guest_content(mem, info);
+#endif
+            }
+#ifdef VITA3K_IDENTITY_MEMORY
+            if (!info.write_watch_armed && !drawn_recently)
+                arm_write_watch(mem, info);
+            else if (!info.write_watch_armed && info.last_write_watch_frame == state.frame_timestamp)
+                arm_write_watch(mem, info);
+#endif
 
             last_written_surface = &info;
             info.written_scene = context->scene_timestamp;
@@ -579,7 +745,12 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.has_phase_view = phase_view != phase_view_surfaces.end() && phase_view->second == base_format;
     info_added.raw_bits = false;
     info_added.dirty = false;
-    info_added.synced_hash_valid = false;
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        info_added.sync_generation++;
+        info_added.synced_hash_valid = false;
+    }
+    info_added.hash_checked_scene = 0;
     info_added.need_post_surface_sync = false;
     info_added.memory_read_seen = false;
     info_added.writeback_partial = false;
@@ -601,8 +772,12 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             if (guest_size <= MAX_COMPARED_SIZE) {
                 const uint8_t *const bytes = info_added.data.cast<const uint8_t>().get(mem);
                 info_added.guest_content.assign(bytes, bytes + guest_size);
+                info_added.guest_content_frame = state.frame_timestamp;
             }
         }
+#ifdef VITA3K_IDENTITY_MEMORY
+        arm_write_watch(mem, info_added);
+#endif
     } else {
         // out of memory: the scene is drawn in the image of the render target, and lost
         color_address_lookup.erase(address);
@@ -695,17 +870,23 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
     ColorSurfaceCacheInfo &info = *ite->second;
     DKContext *context = static_cast<DKContext *>(state.context);
     const uint64_t scene_timestamp = context->scene_timestamp;
-    if (state.mem)
+    if (state.mem) {
+#ifdef VITA3K_IDENTITY_MEMORY
+        const bool watch_hit = consume_write_watch(info);
+        if (watch_hit || !info.write_watch_armed || !info.write_watch_covers_all)
+            update_guest_content(*state.mem, info, watch_hit);
+        if (watch_hit)
+            arm_write_watch(*state.mem, info);
+#else
         update_guest_content(*state.mem, info);
+#endif
+    }
 
     // guest writes cannot be trapped: compare with what was written back
-    if (info.synced_hash_valid && !info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
-        info.hash_checked_scene = scene_timestamp;
-        if (hash_synced_surface(*state.mem, info) != info.synced_hash)
-            info.dirty = true;
-    }
-    if (info.dirty)
+    if (state.mem && check_synced_surface_dirty(*state.mem, info, scene_timestamp))
         // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
+        return std::nullopt;
+    if (info.dirty)
         return std::nullopt;
 
     const Swizzle swizzle = texture::translate_swizzle(gxm::get_format(texture));
@@ -822,7 +1003,7 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
         return { retrieve_alternate_view(info, dk_format, mapping), dk_format };
     };
 
-    if (state.features.use_texture_viewport && base_format == info.format) {
+    if (!is_same_image && state.features.use_texture_viewport && base_format == info.format) {
         // use a texture viewport
         *texture_viewport = {
             .ratio = {
@@ -1050,12 +1231,10 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_cub
         if (it == color_address_lookup.end())
             continue;
         ColorSurfaceCacheInfo &info = *it->second;
-        if (state.mem)
+        if (state.mem) {
             update_guest_content(*state.mem, info);
-        if (info.synced_hash_valid && !info.dirty && info.hash_checked_scene != scene_timestamp && state.mem) {
-            info.hash_checked_scene = scene_timestamp;
-            if (hash_synced_surface(*state.mem, info) != info.synced_hash)
-                info.dirty = true;
+            if (check_synced_surface_dirty(*state.mem, info, scene_timestamp))
+                continue;
         }
         if (info.dirty)
             continue;

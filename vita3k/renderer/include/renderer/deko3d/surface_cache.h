@@ -24,7 +24,9 @@
 #include <renderer/gxm_types.h>
 #include <util/containers.h>
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -82,6 +84,14 @@ struct CastedTexture {
     uint32_t alt_gamma_slot = BLANK_IMAGE_SLOT;
 };
 
+#ifdef VITA3K_IDENTITY_MEMORY
+struct SurfaceWriteWatch {
+    std::atomic<uint64_t> active_generation{ 0 };
+    std::atomic<uint64_t> lifted_generation{ 0 };
+    std::atomic<uint64_t> written_generation{ 0 };
+};
+#endif
+
 struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     uint16_t width;
     uint16_t height;
@@ -100,6 +110,8 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     DkScissor synced_rect{};
     // raised when the surface is destroyed, to drop its queued conversions
     uint32_t generation = 0;
+    // raised when the surface is bound again, to avoid recording stale synced_hash
+    uint32_t sync_generation = 0;
     int32_t written_x0 = INT32_MAX;
     int32_t written_y0 = INT32_MAX;
     int32_t written_x1 = 0;
@@ -154,6 +166,17 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // last known guest memory of a small surface, empty if unknown
     std::vector<uint8_t> guest_content;
     uint64_t guest_content_frame = 0;
+
+#ifdef VITA3K_IDENTITY_MEMORY
+    std::shared_ptr<SurfaceWriteWatch> write_watch;
+    uint64_t write_watch_gen = 0;
+    Address write_watch_start = 0;
+    Address write_watch_end = 0;
+    uint64_t last_write_watch_frame = 0;
+    uint8_t consecutive_write_watch_hits = 0;
+    bool write_watch_armed = false;
+    bool write_watch_covers_all = false;
+#endif
 
     // pointer to decoder used for surface sync (if necessary)
     SwsContext *sws_context = nullptr;
@@ -290,7 +313,15 @@ private:
     // Shows what the game wrote itself to the memory of a surface: copies a part of it to the image, before the scene
     bool load_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info, DkScissor region);
     // looks for new guest writes in a small surface that is not drawn every frame
-    void update_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info);
+    bool update_guest_content(const MemState &mem, ColorSurfaceCacheInfo &info, bool watch_triggered = false);
+    // compares guest memory against the last synced hash under post_sync_mutex
+    bool check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, uint64_t scene_timestamp);
+#ifdef VITA3K_IDENTITY_MEMORY
+    bool write_watch_enabled = false;
+    void arm_write_watch(MemState &mem, ColorSurfaceCacheInfo &info);
+    bool consume_write_watch(ColorSurfaceCacheInfo &info);
+    void disarm_write_watch(ColorSurfaceCacheInfo &info, MemState *mem = nullptr);
+#endif
 
     void update_rendered_extent(ColorSurfaceCacheInfo &surface);
     uint32_t retrieve_alternate_view(ColorSurfaceCacheInfo &info, DkImageFormat format, const Swizzle &mapping);
@@ -334,6 +365,7 @@ public:
     void send_surface_sync(ColorSurfaceCacheInfo &surface, const BufferSyncRequest &copy);
 
     // Called after the render has been done
+    void perform_buffer_surface_sync(const MemState &mem, const BufferSyncRequest &request);
     void perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request);
 
     // Return the slot of the image to be displayed on the screen, BLANK_IMAGE_SLOT if there is none
@@ -347,6 +379,12 @@ public:
     void clear_surfaces_changed() {
         cpu_surfaces_changed.clear();
     }
+
+#ifdef VITA3K_IDENTITY_MEMORY
+    void set_write_watch_enabled(bool enabled) {
+        write_watch_enabled = enabled;
+    }
+#endif
 };
 
 } // namespace renderer::deko3d
