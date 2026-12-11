@@ -57,6 +57,7 @@ constexpr const char *EPIC_MICKEY_2 = "LaunchPSVita_Final";
 constexpr const char *DEAD_NATION = "Zombie";
 constexpr const char *UPPERS = "UPPERS";
 constexpr const char *SAO_HOLLOW_FRAGMENT = "pole2";
+constexpr const char *JSTARS_VICTORY_VS = "OpVita";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -385,8 +386,8 @@ void find_epic_mickey_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo 
 struct TogglePatch {
     Address at = 0;
     uint8_t size = 0;
-    std::array<uint8_t, 8> slow{};
-    std::array<uint8_t, 8> fast{};
+    std::array<uint8_t, 16> slow{};
+    std::array<uint8_t, 16> fast{};
 };
 
 struct {
@@ -1185,6 +1186,350 @@ void find_sao_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module)
         module.module_name, get_min, snd_cb + 16);
 }
 
+// J-Stars Victory VS+ (OpVita) is built on Spike Chunsoft's SpLib engine, whose timers and 300-ticks/s counters scale
+// from g_fps_float / g_fps_int (set to 30 at boot), while SpEffect particles have their own 30/60 Hz globals, 3D model
+// animations step 60-fps keyframes by 2.0 per 30-fps frame, 2D Flash UI clips advance 1 integer frame per update, and
+// ~32 battle callers convert 30-fps frame-data tables with (1/fps). Above 60 Hz vblank we switch g_fps and SpEffect to
+// 60 Hz, return 1 logical vblank per frame so video pacing stays at 60/s, halve 3D animation/blend/turn/cutscene/ship
+// steps, gate 2D Flash UI ticks to 30 Hz (passing goto transitions immediately), and keep 30-fps frame-data callers at
+// 30 Hz (and 7 direct-add integer timers at 15/frame) via caller LR.
+struct {
+    Address fps_float = 0; // g_fps_float (float, 30.0f or 60.0f)
+    Address fps_int = 0; // g_fps_int (uint32_t, 30 or 60)
+    Address speff_ptr = 0; // pointer to SpEffect singleton (+4 = fps, +8 = 1/fps)
+    Address time_state = 0; // Present frame timestamp buffer (32 bytes)
+    Address vblank_cnt = 0; // vblank callback counter zeroed in Present
+    Address main_vblanks_at = 0; // MainLoop EndFrame vblanks imm (movs r1,#2)
+    Address fade_vblanks_at = 0; // FadeLoop EndFrame vblanks imm (movs r1,#1)
+    Address fixed30_int_ret = 0; // return address in 150*fps accumulator that expects 30 at 60 fps
+    std::vector<Address> fixed30_flt_rets; // sorted return addresses of 30-fps battle frame-data callers
+    std::vector<Address> fixed15_int_rets; // sorted return addresses of direct-add/sub integer timers
+    std::vector<TogglePatch> toggles;
+    uint32_t game_fps = 30;
+    int last_rate = 0;
+    std::atomic<bool> fast{ false };
+    std::atomic<uint32_t> frame_idx{ 0 };
+    uint32_t ui_stepped_frame = 0;
+    std::vector<Address> ui_stepped_players;
+} jstars;
+
+void jstars_sync_rate(EmuEnvState &emuenv, bool force_fps_write) {
+    MemState &mem = emuenv.mem;
+    const int rate = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed);
+    const bool fast = rate > 60;
+    const bool prev_fast = jstars.fast.load(std::memory_order_relaxed);
+    const uint32_t eff_fps = fast ? 60u : jstars.game_fps;
+    const float eff_fps_f = static_cast<float>(eff_fps);
+
+    if (fast != prev_fast) {
+        jstars.fast.store(fast, std::memory_order_relaxed);
+        for (const TogglePatch &patch : jstars.toggles)
+            write_guest_code(mem, patch.at, (fast ? patch.fast : patch.slow).data(), patch.size);
+        LOG_INFO("J-Stars Victory VS+: {} fps", eff_fps);
+    }
+
+    if (rate != jstars.last_rate) {
+        jstars.last_rate = rate;
+        const uint32_t wait_60 = static_cast<uint32_t>(std::clamp(rate / 60, 1, 255));
+        const uint16_t main_ins = static_cast<uint16_t>(0x2100u | (fast ? wait_60 : 2u));
+        const uint16_t fade_ins = static_cast<uint16_t>(0x2100u | (fast ? wait_60 : 1u));
+        if (jstars.main_vblanks_at)
+            write_guest_code(mem, jstars.main_vblanks_at, &main_ins, sizeof(main_ins));
+        if (jstars.fade_vblanks_at)
+            write_guest_code(mem, jstars.fade_vblanks_at, &fade_ins, sizeof(fade_ins));
+    }
+
+    if (force_fps_write || fast != prev_fast) {
+        if (jstars.fps_int && is_valid_addr_range_size(mem, jstars.fps_int, sizeof(uint32_t)))
+            *Ptr<uint32_t>(jstars.fps_int).get(mem) = eff_fps;
+        if (jstars.fps_float && is_valid_addr_range_size(mem, jstars.fps_float, sizeof(float)))
+            *Ptr<float>(jstars.fps_float).get(mem) = eff_fps_f;
+    }
+
+    if (jstars.speff_ptr && is_valid_addr_range_size(mem, jstars.speff_ptr, sizeof(Address))) {
+        const Address speff = *Ptr<const Address>(jstars.speff_ptr).get(mem);
+        if (speff && is_valid_addr_range_size(mem, speff + 4, 2 * sizeof(float))) {
+            float *const fields = Ptr<float>(speff + 4).get(mem);
+            if ((fields[0] == 30.f || fields[0] == 60.f) && fields[0] != eff_fps_f) {
+                fields[0] = eff_fps_f;
+                fields[1] = 1.f / eff_fps_f;
+            }
+        }
+    }
+}
+
+void find_jstars_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    jstars.fps_float = 0;
+    jstars.fps_int = 0;
+    jstars.speff_ptr = 0;
+    jstars.time_state = 0;
+    jstars.vblank_cnt = 0;
+    jstars.main_vblanks_at = 0;
+    jstars.fade_vblanks_at = 0;
+    jstars.fixed30_int_ret = 0;
+    jstars.fixed30_flt_rets.clear();
+    jstars.fixed15_int_rets.clear();
+    jstars.toggles.clear();
+    jstars.game_fps = 30;
+    jstars.last_rate = 0;
+    jstars.fast.store(false, std::memory_order_relaxed);
+    jstars.frame_idx.store(0u, std::memory_order_relaxed);
+    jstars.ui_stepped_frame = 0;
+    jstars.ui_stepped_players.clear();
+
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+    const auto add_toggle = [&](std::vector<TogglePatch> &toggles, Address at, const void *slow_bytes, const void *fast_bytes, uint8_t size) {
+        if (size > sizeof(TogglePatch::slow))
+            return;
+        TogglePatch patch{ .at = at, .size = size };
+        std::memcpy(patch.slow.data(), slow_bytes, size);
+        std::memcpy(patch.fast.data(), fast_bytes, size);
+        toggles.push_back(patch);
+    };
+    const auto add_movt_toggle = [&](std::vector<TogglePatch> &toggles, Address at, uint32_t expected_slow, uint32_t fast_val) {
+        const uint32_t reg = mov_reg(mem, at);
+        if (!is_mov(mem, at, 0xF2C0, reg) || mov_immediate(mem, at) != expected_slow)
+            return;
+        const auto slow = thumb_mov(0xF2C0, reg, expected_slow);
+        const auto fast = thumb_mov(0xF2C0, reg, fast_val);
+        add_toggle(toggles, at, slow.data(), fast.data(), sizeof(slow));
+    };
+
+    // Contiguous SpLib frame-rate functions: SetFrameRate (+0), GetFrameRateFloat (+32), GetFrameRateInt (+46)
+    const Address fps_funcs = find_one(
+        "00 EE 10 0A ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? B8 EE 40 0A ?? ?? ?? ?? 08 60 82 ED 00 0A 70 47 "
+        "?? ?? ?? ?? ?? ?? ?? ?? 90 ED 00 0A 70 47 ?? ?? ?? ?? ?? ?? ?? ?? 00 68 70 47");
+    // Present: sceGxmDisplayQueueAddEntry -> timestamp update -> return game_vblanks
+    const Address present = find_one(
+        "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? D2 E9 04 67 ?? ?? ?? ?? C2 E9 06 01 ?? ?? ?? ?? "
+        "C2 E9 02 01 00 21 82 E8 C0 00 20 1C 19 60 05 9A");
+    // MainLoop EndFrame(r4, 2) followed by 300-frame FadeLoop EndFrame(r4, 1)
+    const Address main_loops = find_one(
+        "21 68 20 1C D1 F8 94 20 02 21 90 47 CC E7 00 26 ?? ?? ?? ?? ?? ?? ?? ?? 00 68 A0 B9 D4 F8 84 08 10 F0 01 00 0F D1 "
+        "B6 F5 96 7F 0C DA 21 68 20 1C D1 F8 90 10 88 47 21 68 20 1C D1 F8 94 20 01 21 90 47");
+    if (!fps_funcs || !present || !main_loops)
+        return;
+
+    const Address set_fps = fps_funcs;
+    const Address get_fps_flt = fps_funcs + 32;
+    const Address get_fps_int = fps_funcs + 46;
+    if (!is_mov(mem, set_fps + 4, 0xF240, 1) || !is_mov(mem, set_fps + 12, 0xF2C0, 1)
+        || !is_mov(mem, set_fps + 8, 0xF240, 2) || !is_mov(mem, set_fps + 20, 0xF2C0, 2)
+        || !is_mov(mem, get_fps_flt, 0xF240, 0) || !is_mov(mem, get_fps_flt + 4, 0xF2C0, 0)
+        || !is_mov(mem, get_fps_int, 0xF240, 0) || !is_mov(mem, get_fps_int + 4, 0xF2C0, 0)
+        || !is_mov(mem, present + 12, 0xF240, 2) || !is_mov(mem, present + 16, 0xF2C0, 2)
+        || !is_mov(mem, present + 24, 0xF240, 3) || !is_mov(mem, present + 32, 0xF2C0, 3))
+        return;
+
+    const Address fps_float = mov_value(mem, get_fps_flt, get_fps_flt + 4);
+    const Address fps_int = mov_value(mem, get_fps_int, get_fps_int + 4);
+    const Address time_state = mov_value(mem, present + 12, present + 16);
+    const Address vblank_cnt = mov_value(mem, present + 24, present + 32);
+    if (mov_value(mem, set_fps + 8, set_fps + 20) != fps_float
+        || mov_value(mem, set_fps + 4, set_fps + 12) != fps_int
+        || !is_valid_addr_range_size(mem, fps_float, sizeof(float))
+        || !is_valid_addr_range_size(mem, fps_int, sizeof(uint32_t))
+        || !is_valid_addr_range_size(mem, time_state, 32)
+        || !is_valid_addr_range_size(mem, vblank_cnt, sizeof(uint32_t)))
+        return;
+
+    Address speff_ptr = 0;
+    if (const Address speff_init = find_one(
+            "70 B5 05 1C ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 01 68 00 24 26 1C 01 B1 0C 1C B3 EE 0E 0A F7 EE 00 0A 00 20 C4 F2 F0 10 60 60")) {
+        if (is_mov(mem, speff_init + 8, 0xF240, 0) && is_mov(mem, speff_init + 12, 0xF2C0, 0)) {
+            const Address ptr = mov_value(mem, speff_init + 8, speff_init + 12);
+            if (is_valid_addr_range_size(mem, ptr, sizeof(Address)))
+                speff_ptr = ptr;
+        }
+    }
+
+    // Classify GetFrameRateFloat and GetFrameRateInt callers before hooking them
+    std::vector<Address> fixed30_flt_rets;
+    std::vector<Address> fixed15_int_rets;
+    Address fixed30_int_ret = 0;
+    for (const SceKernelSegmentInfo &segment : module.segments) {
+        if ((segment.perms & 1) == 0 || !segment.vaddr || segment.memsz < 40)
+            continue;
+        const Address seg_start = segment.vaddr.address();
+        const Address seg_end = seg_start + segment.memsz - 40;
+        const uint8_t *const code = segment.vaddr.cast<const uint8_t>().get(mem);
+        const auto rd16 = [&](size_t off) {
+            uint16_t v;
+            std::memcpy(&v, code + off, sizeof(v));
+            return v;
+        };
+        for (Address addr = seg_start; addr <= seg_end; addr += 2) {
+            const size_t off = addr - seg_start;
+            const uint16_t h0 = rd16(off);
+            const uint16_t h1 = rd16(off + 2);
+            if ((h0 & 0xF800) != 0xF000 || (h1 & 0xD000) != 0xD000)
+                continue;
+            const Address target = call_target(mem, addr);
+            if (target == get_fps_flt) {
+                // Skip second call of (20.0f * fps) * (1.0f / fps) canceling pair
+                if (off >= 12 && (rd16(off - 12) & 0xF800) == 0xF000 && (rd16(off - 10) & 0xD000) == 0xD000
+                    && call_target(mem, addr - 12) == get_fps_flt)
+                    continue;
+                // (s16 / fps) * 11.0f starts immediately with vdiv.f32 s0, s16, s0
+                if (rd16(off + 4) == 0xEE88 && rd16(off + 6) == 0x0A00) {
+                    fixed30_flt_rets.push_back(addr + 4);
+                    continue;
+                }
+                bool vdiv = false, vcvt = false, vlit = false, vneg = false, vmul16 = false;
+                for (size_t i = 4; i <= 34; i += 2) {
+                    const uint16_t a = rd16(off + i);
+                    const uint16_t b = rd16(off + i + 2);
+                    if ((a == 0xEE80 && b == 0x0A80) || (a == 0xEE88 && b == 0x0A00))
+                        vdiv = true;
+                    if ((a == 0xEEF8 || a == 0xEEB8 || a == 0xEEBC) && (b & 0x0F40) == 0x0A40)
+                        vcvt = true;
+                    if ((a == 0xEEB2 && (b == 0x1A04 || b == 0x1A0E || b == 0x8A04))
+                        || (a == 0xEEB3 && b == 0x1A04) || (a == 0xEEB1 && b == 0x8A08))
+                        vlit = true;
+                    if (a == 0xEEB1 && b == 0x0A40)
+                        vneg = true;
+                    if (a == 0xEE28 && b == 0x0A00)
+                        vmul16 = true;
+                }
+                if (vdiv && (vcvt || vlit || vneg || vmul16))
+                    fixed30_flt_rets.push_back(addr + 4);
+            } else if (target == get_fps_int) {
+                const uint16_t a0 = rd16(off + 4), a1 = rd16(off + 6), a2 = rd16(off + 8);
+                const uint16_t a3 = rd16(off + 10), a4 = rd16(off + 12), a5 = rd16(off + 14), a6 = rd16(off + 16);
+                if (a0 == 0x6AE1 && a1 == 0x180D && a2 == 0x62E5) {
+                    fixed30_int_ret = addr + 4;
+                } else if ((a0 == 0x1A24 && a1 == 0x2C00)
+                    || ((a0 & 0xF83F) == 0x6831 && a1 == 0x1808)
+                    || ((a0 & 0xFBF0) == 0xF240 && (a1 & 0x8F00) == 0x0100 && (a2 & 0xFBF0) == 0xF2C0 && (a3 & 0x8F00) == 0x0100
+                        && ((a4 == 0x680A && a5 == 0x1810 && a6 == 0x6008) || (a4 == 0x6008 && a5 == 0x1C20)))) {
+                    fixed15_int_rets.push_back(addr + 4);
+                }
+            }
+        }
+    }
+    std::sort(fixed30_flt_rets.begin(), fixed30_flt_rets.end());
+    std::sort(fixed15_int_rets.begin(), fixed15_int_rets.end());
+
+    const Address set_stub = create_hle_stub(mem, 0x7B3E9A11, "jstarsSetFrameRate");
+    const Address flt_stub = create_hle_stub(mem, 0x7B3E9A12, "jstarsGetFrameRateFloat");
+    const Address int_stub = create_hle_stub(mem, 0x7B3E9A13, "jstarsGetFrameRateInt");
+    const Address sync_stub = create_hle_stub(mem, 0x7B3E9A14, "jstarsSyncFrame");
+    const Address ui_stub = create_hle_stub(mem, 0x7B3E9A15, "jstarsUiStepFlags");
+    if (!set_stub || !flt_stub || !int_stub || !sync_stub || !ui_stub)
+        return;
+
+    const auto set_jump = branch_code(set_stub, false);
+    const auto flt_jump = branch_code(flt_stub, false);
+    const auto int_jump = branch_code(int_stub, false);
+    const auto sync_call = branch_code(sync_stub, true);
+    const std::array<uint16_t, 7> present_patch = {
+        0x1C22, // adds r2, r4, #0 (game_vblanks)
+        sync_call[0], sync_call[1], sync_call[2], sync_call[3], sync_call[4],
+        0xE00B, // b.n +22 (to canary check)
+    };
+    if (!write_guest_code(mem, set_fps, set_jump.data(), sizeof(set_jump))
+        || !write_guest_code(mem, get_fps_flt, flt_jump.data(), sizeof(flt_jump))
+        || !write_guest_code(mem, get_fps_int, int_jump.data(), sizeof(int_jump))
+        || !write_guest_code(mem, present + 12, present_patch.data(), sizeof(present_patch)))
+        return;
+
+    std::vector<TogglePatch> toggles;
+
+    // 2D Flash UI FlashPlayer::Update: step the whole player tree atomically at 30 Hz (passing C++ goto transitions and
+    // same-frame multi-step fast-forwards immediately so child clips recreated by SWF loops are never left unpopulated)
+    if (const Address fp_update = find_one(
+            "10 B5 04 1C 21 69 00 22 60 69 C1 F8 F4 20 ?? ?? ?? ?? 20 69 01 68 C9 68 88 47 10 BD")) {
+        const auto ui_call = branch_code(ui_stub, true);
+        const std::array<uint16_t, 11> ui_patch = {
+            ui_call[0], ui_call[1], ui_call[2], ui_call[3], ui_call[4],
+            0xB120, // cbz r0, +8 (pop {r4, pc})
+            0x6801, // ldr r1, [r0, #0]
+            0x68C9, // ldr r1, [r1, #12]
+            0x4788, // blx r1
+            0xBF00, // nop
+            0xBF00, // nop
+        };
+        write_guest_code(mem, fp_update + 4, ui_patch.data(), sizeof(ui_patch));
+    }
+
+    // 3D model / character / stage / effect keyframe stepper: cur += step * 0.5f at 60 fps (reuses s2 = 0.5f)
+    if (const Address anim_step = find_one(
+            "D4 ED 01 0A 00 21 62 69 00 2A A1 63 C4 ED 02 0A 90 ED 07 8A 3A D0 94 ED 03 0A B6 EE 00 1A 30 EE 80 0A 84 ED 01 0A 30 EE 01 0A")) {
+        constexpr uint16_t fast_step[] = {
+            0xEE40, 0x0A01, // vmla.f32 s1, s0, s2
+            0xEDC4, 0x0A01, // vstr s1, [r4, #4]
+            0xEE30, 0x0A81, // vadd.f32 s0, s1, s2
+        };
+        add_toggle(toggles, anim_step + 30, Ptr<const uint8_t>(anim_step + 30).get(mem), fast_step, sizeof(fast_step));
+    }
+
+    // 3D character animation crossfade blend step: 1.0f / blend_frames -> 0.5f / blend_frames at 60 fps
+    if (const Address anim_blend = find_one(
+            "20 DD 00 EE 10 1A F7 EE 00 0A 20 1C B8 EE C0 0A 80 EE 80 0A ?? ?? ?? ??")) {
+        constexpr uint16_t vmov_s1_half[] = { 0xEEF6, 0x0A00 }; // vmov.f32 s1, #0.5
+        add_toggle(toggles, anim_blend + 6, Ptr<const uint8_t>(anim_blend + 6).get(mem), vmov_s1_half, sizeof(vmov_s1_half));
+    }
+
+    // Battle character raw per-frame speed [r7+0x75c] (turn/action frame/lift) halved at 60 fps while [r7+0x760] stays speed/fps
+    if (const Address char_75c = find_one(
+            "78 68 ?? ?? ?? ?? B0 EE 40 8A ?? ?? ?? ?? F7 EE 00 0A 40 F2 5C 70 38 18 4F F4 EC 61 80 ED 00 8A "
+            "80 EE 80 0A 79 18 07 F2 EC 60 20 EE 08 8A 81 ED 00 8A")) {
+        constexpr uint16_t char_rewrite[] = {
+            0xEEF7, 0x0A00, // vmov.f32 s1, #1.0
+            0xEEB7, 0x1A00, // vmov.f32 s2, #1.0 (toggled to #0.5 at 60 fps)
+            0xEE28, 0x1A01, // vmul.f32 s2, s16, s2
+            0xF207, 0x705C, // addw r0, r7, #0x75c
+            0xED80, 0x1A00, // vstr s2, [r0]
+            0xEE80, 0x0A80, // vdiv.f32 s0, s1, s0
+            0xEE20, 0x8A08, // vmul.f32 s16, s0, s16
+            0xED80, 0x8A01, // vstr s16, [r0, #4] ([r7+0x760])
+            0x3870, // subs r0, #0x70 (r7+0x6ec)
+            0xBF00, // nop
+        };
+        constexpr uint16_t vmov_s2_1[] = { 0xEEB7, 0x1A00 };
+        constexpr uint16_t vmov_s2_half[] = { 0xEEB6, 0x1A00 };
+        if (write_guest_code(mem, char_75c + 14, char_rewrite, sizeof(char_rewrite)))
+            add_toggle(toggles, char_75c + 18, vmov_s2_1, vmov_s2_half, sizeof(vmov_s2_1));
+    }
+
+    // Cutscene / camera timeline: 1/30f (0x3D088889) -> 1/60f (0x3C888889)
+    if (const Address cutscene_dt = find_one(
+            "48 F6 89 00 9B ED EA 0A D9 ED 58 0A C3 F6 08 50 01 EE 10 0A 40 EE 01 0A C9 ED 58 0A"))
+        add_movt_toggle(toggles, cutscene_dt + 12, 0x3D08u, 0x3C88u);
+
+    // J-Adventure ship jump / sail physics dt [rX+0xfc]: 1/30f -> 1/60f (4 init sites)
+    const std::vector<Address> ship_a = find_code(mem, module, parse_bytes(
+        "4C F6 CD 40 ?? ED 3D 0A ?? F8 08 11 C4 F2 1C 10 ?? F8 F8 00 48 F6 89 01 C3 F6 08 51 ?? F8 FC 10"));
+    if (ship_a.size() == 2) {
+        for (Address s : ship_a)
+            add_movt_toggle(toggles, s + 24, 0x3D08u, 0x3C88u);
+    }
+    const std::vector<Address> ship_b = find_code(mem, module, parse_bytes(
+        "4C F6 CD 40 ?? ED 3D ?? ?? F8 08 11 C4 F2 1C 10 ?? F8 F8 00 48 F6 89 01 ?? F8 BC 42 C3 F6 08 51"));
+    if (ship_b.size() == 2) {
+        for (Address s : ship_b)
+            add_movt_toggle(toggles, s + 28, 0x3D08u, 0x3C88u);
+    }
+
+    jstars.fps_float = fps_float;
+    jstars.fps_int = fps_int;
+    jstars.speff_ptr = speff_ptr;
+    jstars.time_state = time_state;
+    jstars.vblank_cnt = vblank_cnt;
+    jstars.main_vblanks_at = main_loops + 8;
+    jstars.fade_vblanks_at = main_loops + 62;
+    jstars.fixed30_int_ret = fixed30_int_ret;
+    jstars.fixed30_flt_rets = std::move(fixed30_flt_rets);
+    jstars.fixed15_int_rets = std::move(fixed15_int_rets);
+    jstars.toggles = std::move(toggles);
+    LOG_INFO("{}: J-Stars Victory VS+ 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, {} toggles, {} fixed30 flt, {} fixed15 int)",
+        module.module_name, present + 12, jstars.toggles.size(), jstars.fixed30_flt_rets.size(), jstars.fixed15_int_rets.size());
+}
+
 } // namespace
 
 EXPORT(Address, epicMickeyPhysicsWorld) {
@@ -1377,6 +1722,123 @@ EXPORT(Address, saoSoundVblank) {
         : 0;
 }
 
+EXPORT(void, jstarsSetFrameRate, uint32_t fps) {
+    if (fps != 0)
+        jstars.game_fps = fps;
+    jstars_sync_rate(emuenv, true);
+}
+
+EXPORT(float, jstarsGetFrameRateFloat) {
+    if (!jstars.fast.load(std::memory_order_relaxed)) {
+        return (jstars.fps_float && is_valid_addr_range_size(emuenv.mem, jstars.fps_float, sizeof(float)))
+            ? *Ptr<const float>(jstars.fps_float).get(emuenv.mem)
+            : 30.f;
+    }
+    const Address from = emuenv.kernel.get_thread(thread_id)->cpu->get_lr() & ~1u;
+    if (std::binary_search(jstars.fixed30_flt_rets.begin(), jstars.fixed30_flt_rets.end(), from))
+        return 30.f;
+    return 60.f;
+}
+
+EXPORT(uint32_t, jstarsGetFrameRateInt) {
+    if (!jstars.fast.load(std::memory_order_relaxed)) {
+        return (jstars.fps_int && is_valid_addr_range_size(emuenv.mem, jstars.fps_int, sizeof(uint32_t)))
+            ? *Ptr<const uint32_t>(jstars.fps_int).get(emuenv.mem)
+            : 30u;
+    }
+    const Address from = emuenv.kernel.get_thread(thread_id)->cpu->get_lr() & ~1u;
+    if (from == jstars.fixed30_int_ret)
+        return 30u;
+    if (std::binary_search(jstars.fixed15_int_rets.begin(), jstars.fixed15_int_rets.end(), from))
+        return 15u;
+    return 60u;
+}
+
+EXPORT(uint32_t, jstarsSyncFrame, uint32_t t_lo, uint32_t t_hi, uint32_t game_vblanks) {
+    MemState &mem = emuenv.mem;
+    if (jstars.time_state && is_valid_addr_range_size(mem, jstars.time_state, 32)) {
+        uint32_t *const ts = Ptr<uint32_t>(jstars.time_state).get(mem);
+        ts[0] = ts[4];
+        ts[1] = ts[5];
+        ts[2] = t_lo;
+        ts[3] = t_hi;
+        ts[6] = t_lo;
+        ts[7] = t_hi;
+    }
+    if (jstars.vblank_cnt && is_valid_addr_range_size(mem, jstars.vblank_cnt, sizeof(uint32_t)))
+        *Ptr<uint32_t>(jstars.vblank_cnt).get(mem) = 0;
+    jstars.frame_idx.fetch_add(1u, std::memory_order_relaxed);
+    jstars_sync_rate(emuenv, false);
+    return jstars.fast.load(std::memory_order_relaxed) ? 1u : game_vblanks;
+}
+
+EXPORT(uint32_t, jstarsUiStepFlags, Address player) {
+    MemState &mem = emuenv.mem;
+    if (!player || !is_valid_addr_range_size(mem, player + 16, 8))
+        return 0u;
+    const Address root = *Ptr<const Address>(player + 16).get(mem);
+    const Address clip_list = *Ptr<const Address>(player + 20).get(mem);
+    if (!root || !is_valid_addr_range_size(mem, root + 236, 12))
+        return 0u;
+
+    Address clips_arr = 0;
+    uint32_t clip_count = 0;
+    if (clip_list && is_valid_addr_range_size(mem, clip_list + 8, 8)) {
+        clips_arr = *Ptr<const Address>(clip_list + 8).get(mem);
+        clip_count = *Ptr<const uint32_t>(clip_list + 12).get(mem);
+        if (!clips_arr || clip_count == 0 || clip_count > 4096
+            || !is_valid_addr_range_size(mem, clips_arr, clip_count * sizeof(Address))) {
+            clips_arr = 0;
+            clip_count = 0;
+        }
+    }
+
+    const auto has_cpp_goto = [&](Address clip) -> bool {
+        if (!clip || !is_valid_addr_range_size(mem, clip + 236, 12))
+            return false;
+        const uint32_t flags = *Ptr<const uint32_t>(clip + 236).get(mem);
+        const uint32_t action = *Ptr<const uint32_t>(clip + 244).get(mem);
+        return (flags & 4u) != 0u && (action & 16u) == 0u;
+    };
+
+    bool step = true;
+    if (jstars.fast.load(std::memory_order_relaxed)) {
+        const uint32_t cur_frame = jstars.frame_idx.load(std::memory_order_relaxed);
+        if (cur_frame != jstars.ui_stepped_frame) {
+            jstars.ui_stepped_frame = cur_frame;
+            jstars.ui_stepped_players.clear();
+        }
+        const bool already_stepped = std::find(jstars.ui_stepped_players.begin(), jstars.ui_stepped_players.end(), player)
+            != jstars.ui_stepped_players.end();
+        if (!already_stepped && (cur_frame & 1u) != 0u) {
+            step = has_cpp_goto(root);
+            if (!step && clips_arr) {
+                const Address *const clips = Ptr<const Address>(clips_arr).get(mem);
+                for (uint32_t i = 0; i < clip_count; ++i) {
+                    if (has_cpp_goto(clips[i])) {
+                        step = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (step && !already_stepped)
+            jstars.ui_stepped_players.push_back(player);
+    }
+
+    const uint32_t keep_mask = step ? 0u : 16u;
+    *Ptr<uint32_t>(root + 244).get(mem) &= keep_mask;
+    if (clips_arr) {
+        const Address *const clips = Ptr<const Address>(clips_arr).get(mem);
+        for (uint32_t i = 0; i < clip_count; ++i) {
+            const Address c = clips[i];
+            if (c && is_valid_addr_range_size(mem, c + 244, sizeof(uint32_t)))
+                *Ptr<uint32_t>(c + 244).get(mem) &= keep_mask;
+        }
+    }
+    return step ? root : 0u;
+}
+
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
@@ -1392,6 +1854,8 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_uppers_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, SAO_HOLLOW_FRAGMENT) == 0)
         find_sao_frame_rate(emuenv, module);
+    if (std::strcmp(module.module_name, JSTARS_VICTORY_VS) == 0)
+        find_jstars_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank
