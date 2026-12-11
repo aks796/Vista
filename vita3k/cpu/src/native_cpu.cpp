@@ -395,7 +395,18 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     code(0x1A68C8D2, sceGxmSetBackStencilFunc)                            \
     code(0x895DF2E9, sceGxmSetVertexStream)                               \
     code(0x29C34DF5, sceGxmSetFragmentTexture)                            \
-    code(0x9EB4380F, sceGxmSetVertexTexture)
+    code(0x9EB4380F, sceGxmSetVertexTexture)                              \
+    code(0x0FB972F9, sceKernelGetThreadId)                                \
+    code(0xB295EB61, sceKernelGetTLSAddr)                                 \
+    code(0x46E7BE7B, sceKernelLockLwMutex)                                \
+    code(0xA7819967, sceKernelLockLwMutex)                                \
+    code(0x3148C6B6, sceKernelLockLwMutex)                                \
+    code(0x6F9C4CC1, sceKernelLockLwMutex)                                \
+    code(0xA6A2C915, sceKernelTryLockLwMutex)                             \
+    code(0x9EF798C1, sceKernelTryLockLwMutex)                             \
+    code(0x91FA6614, sceKernelUnlockLwMutex)                              \
+    code(0x499EA781, sceKernelUnlockLwMutex)                              \
+    code(0x120AFC8C, sceKernelUnlockLwMutex)
 
 extern "C" {
 #define NATIVE_IMPORT(nid, name) extern const uint32_t native_import_##name[], native_import_##name##_end[];

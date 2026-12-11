@@ -539,4 +539,148 @@ native_import_\name\()_end:
     native_set_texture sceGxmSetFragmentTexture, 0, CONTEXT_FRAGMENT_TEXTURES_DIRTY
     native_set_texture sceGxmSetVertexTexture, 16, CONTEXT_VERTEX_TEXTURES_DIRTY
 
+    // Thread TLS and lightweight mutexes (checked in SceLibKernel.cpp)
+    .equ SCE_KERNEL_TLS_SIZE, 0x800
+    .equ SCE_KERNEL_TLS_KEY_COUNT, 0x100
+    .equ TLS_THREAD_ID_OFF, 4
+    .equ TLS_LWMUTEX_NO_WAIT_OFF, 20
+    .equ LWMUTEX_OWNER, 0
+    .equ LWMUTEX_LOCK_COUNT, 8
+    .equ LWMUTEX_ATTR, 12
+    .equ LWMUTEX_UID, 16
+    .equ LWMUTEX_SIZE, 32
+    .equ LWMUTEX_ATTR_RECURSIVE, 2
+    .equ GUEST_WINDOW_START, 0x80000000
+    .equ GUEST_WINDOW_SIZE, 0x40000000
+
+    native_import sceKernelGetThreadId
+    mrc     p15, 0, r0, c13, c0, 2
+    ldr     r0, [r0, #-(SCE_KERNEL_TLS_SIZE - TLS_THREAD_ID_OFF)]
+    bx      lr
+    native_import_end sceKernelGetThreadId
+
+    native_import sceKernelGetTLSAddr
+    cmp     r0, #SCE_KERNEL_TLS_KEY_COUNT
+    bhs     1f
+    mrc     p15, 0, r12, c13, c0, 2
+    sub     r12, r12, #SCE_KERNEL_TLS_SIZE
+    add     r0, r12, r0, lsl #2
+    bx      lr
+1:
+    native_import_end sceKernelGetTLSAddr
+
+    // Uncontended take (or recursive re-lock) of a lightweight mutex in its
+    // work area; contention and errors fall through to Vita3K with r0-r2 intact.
+    .macro native_lock_lw_mutex name, check_no_wait
+    native_import \name
+    tst     r0, #3
+    bne     9f
+    sub     r12, r0, #GUEST_WINDOW_START
+    adds    r12, r12, #LWMUTEX_SIZE
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    mrc     p15, 0, r3, c13, c0, 2
+    .if \check_no_wait
+    ldr     r12, [r3, #-(SCE_KERNEL_TLS_SIZE - TLS_LWMUTEX_NO_WAIT_OFF)]
+    cmp     r12, #0
+    bne     9f
+    .endif
+    cmp     r1, #0
+    ble     9f
+    ldr     r12, [r0, #LWMUTEX_UID]
+    cmp     r12, #0
+    ble     9f
+    cmp     r1, #1
+    beq     0f
+    ldr     r12, [r0, #LWMUTEX_ATTR]
+    tst     r12, #LWMUTEX_ATTR_RECURSIVE
+    beq     9f
+0:
+    ldr     r3, [r3, #-(SCE_KERNEL_TLS_SIZE - TLS_THREAD_ID_OFF)]
+1:
+    ldrex   r12, [r0]
+    cmp     r12, #0
+    bne     2f
+    strex   r12, r3, [r0]
+    cmp     r12, #0
+    bne     1b
+    dmb     ish
+    str     r1, [r0, #LWMUTEX_LOCK_COUNT]
+    dmb     ish
+    mov     r0, #0
+    bx      lr
+2:
+    clrex
+    cmp     r12, r3
+    bne     9f
+    ldr     r12, [r0, #LWMUTEX_ATTR]
+    tst     r12, #LWMUTEX_ATTR_RECURSIVE
+    beq     9f
+    ldr     r12, [r0, #LWMUTEX_LOCK_COUNT]
+    adds    r12, r12, r1
+    bvs     9f
+    ble     9f
+    str     r12, [r0, #LWMUTEX_LOCK_COUNT]
+    mov     r0, #0
+    bx      lr
+9:
+    native_import_end \name
+    .endm
+
+    native_lock_lw_mutex sceKernelLockLwMutex, 1
+    native_lock_lw_mutex sceKernelTryLockLwMutex, 0
+
+    // Uncontended unlock (or recursive count decrement) of a lightweight mutex;
+    // waiters and errors fall through to Vita3K with r0-r1 intact.
+    native_import sceKernelUnlockLwMutex
+    tst     r0, #7
+    bne     9f
+    sub     r12, r0, #GUEST_WINDOW_START
+    adds    r12, r12, #LWMUTEX_SIZE
+    bcs     9f
+    cmp     r12, #GUEST_WINDOW_SIZE
+    bhi     9f
+    cmp     r1, #0
+    ble     9f
+    ldr     r12, [r0, #LWMUTEX_UID]
+    cmp     r12, #0
+    ble     9f
+    cmp     r1, #1
+    beq     1f
+    ldr     r12, [r0, #LWMUTEX_ATTR]
+    tst     r12, #LWMUTEX_ATTR_RECURSIVE
+    beq     9f
+1:
+    mrc     p15, 0, r3, c13, c0, 2
+    ldr     r3, [r3, #-(SCE_KERNEL_TLS_SIZE - TLS_THREAD_ID_OFF)]
+    ldr     r12, [r0, #LWMUTEX_OWNER]
+    cmp     r12, r3
+    bne     9f
+    ldr     r12, [r0, #LWMUTEX_LOCK_COUNT]
+    cmp     r1, r12
+    bgt     9f
+    subs    r2, r12, r1
+    str     r2, [r0, #LWMUTEX_LOCK_COUNT]
+    bne     4f
+    dmb     ish
+2:
+    ldrexd  r2, r3, [r0]
+    cmp     r3, #0
+    bne     3f
+    mov     r2, #0
+    strexd  r12, r2, r3, [r0]
+    cmp     r12, #0
+    bne     2b
+    dmb     ish
+4:
+    mov     r0, #0
+    bx      lr
+3:
+    clrex
+    str     r1, [r0, #LWMUTEX_LOCK_COUNT]
+    dmb     ish
+9:
+    native_import_end sceKernelUnlockLwMutex
+
     .section .note.GNU-stack, "", %progbits

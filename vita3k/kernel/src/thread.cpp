@@ -646,7 +646,6 @@ static bool is_fast_import(uint32_t nid) {
     case 0xB110C123: // sceKernelGetProcessTimeWide
     case 0xE9F973B1: // sceKernelGetProcessTimeLow
     case 0xF4EE4FA9: // sceKernelGetSystemTimeWide
-    case 0x0FB972F9: // sceKernelGetThreadId
     case 0x632980D7: // sceClibMemset
     case 0x14E9DBD7: // sceClibMemcpy
         return true;

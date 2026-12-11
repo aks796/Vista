@@ -41,6 +41,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
 #include <type_traits>
@@ -1724,6 +1725,19 @@ static SceInt32 unlock_lw_mutex(EmuEnvState &emuenv, const char *export_name, Sc
         return *result;
     return CALL_EXPORT(_sceKernelUnlockLwMutex, workarea, unlock_count);
 }
+
+// Checked against the native ARM veneers in vita3k/cpu/src/native_switch.S
+static_assert(SCE_KERNEL_TLS_SIZE == 0x800);
+static_assert(SCE_KERNEL_TLS_KEY_COUNT == 0x100);
+static_assert(TLS_THREAD_ID == 1);
+static_assert(TLS_LWMUTEX_NO_WAIT == 5);
+static_assert(SCE_KERNEL_MUTEX_ATTR_RECURSIVE == 2);
+static_assert(offsetof(SceKernelLwMutexWork, owner) == 0);
+static_assert(offsetof(SceKernelLwMutexWork, waitCount) == 4);
+static_assert(offsetof(SceKernelLwMutexWork, lockCount) == 8);
+static_assert(offsetof(SceKernelLwMutexWork, attr) == 12);
+static_assert(offsetof(SceKernelLwMutexWork, uid) == 16);
+static_assert(sizeof(SceKernelLwMutexWork) == 32);
 
 bool call_light_import(ThreadState &thread, uint32_t nid) {
     CPUState &cpu = *thread.cpu;
