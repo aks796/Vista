@@ -219,7 +219,8 @@ int smb_error(SmbMount &mount, int res, int fallback = EIO) {
         if (mapped > 0)
             err = mapped;
     }
-    bool lost = err == ETIMEDOUT || err == ENETRESET || err == EPIPE || nt == SMB2_STATUS_USER_SESSION_DELETED;
+    bool lost = err == ETIMEDOUT || err == ENETRESET || err == EPIPE || err == ECONNRESET || err == ECONNABORTED
+        || err == ENOTCONN || nt == SMB2_STATUS_USER_SESSION_DELETED;
     // No answer from the server: libsmb2 gives -1 or no handle when the socket
     // fails. An echo tells that from a problem of its own.
     if (!lost && nt == 0 && (res == -1 || res == 0))
@@ -1200,7 +1201,9 @@ std::string seal_password(const std::string &text) {
 }
 
 bool open_password(const std::string &hex, std::string &text) {
-    const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    const auto digit = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
     std::array<uint8_t, 32> key{};
     if (hex.size() % 2 != 0 || hex.size() <= (SEAL_IV + SEAL_TAG) * 2 || !console_key(key))
         return false;
