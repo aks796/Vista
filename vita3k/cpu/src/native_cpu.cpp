@@ -563,7 +563,7 @@ size_t native_patch_exclusives(uint8_t *code, size_t size) {
         const bool is_double = ((insn >> 21) & 3u) == 1u;
         if (rn == 15u || rt == 15u || (is_double && ((rt & 1u) != 0 || rt == 14u)))
             continue;
-        const uint32_t store_prefix = ((insn & 0xFFF00000u) - 0x00100000u) | 0x00000F90u;
+        const uint32_t store_prefix = ((insn & 0xFFFF0000u) - 0x00100000u) | 0x00000F90u; // same condition, size and base register
         const size_t limit = std::min(off + 36, size - 4);
         for (size_t off2 = off + 4; off2 <= limit; off2 += 4) {
             const uint32_t insn2 = read_u32(off2);
