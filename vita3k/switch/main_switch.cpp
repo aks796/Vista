@@ -1013,7 +1013,7 @@ bool is_skipped_scan_dir(const std::string &lower_name) {
 // the shallowest folder in it with a param.sfo (the game's own before an
 // update's or add-on's at the same depth), down to `max_depth` folders; empty
 // when there is none. Bounded and cancellable so huge USB/SMB trees cannot hang.
-fs::path dump_content(const fs::path &root, unsigned max_depth = 2, const std::atomic<bool> *abort1 = nullptr,
+fs::path dump_content(const fs::path &root, unsigned max_depth = 3, const std::atomic<bool> *abort1 = nullptr,
     const std::atomic<bool> *abort2 = nullptr) {
     const auto stopped = [&]() {
         return (abort1 && abort1->load(std::memory_order_acquire)) || (abort2 && abort2->load(std::memory_order_acquire));
@@ -1044,12 +1044,16 @@ fs::path dump_content(const fs::path &root, unsigned max_depth = 2, const std::a
             break;
         std::vector<fs::path> next;
         for (const fs::path &folder : level) {
-            if (stopped() || visited >= MAX_DIRS)
+            if (stopped())
                 return {};
+            if (visited >= MAX_DIRS)
+                break; // what was listed so far is still looked through
             std::error_code error;
             for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
-                if (stopped() || visited >= MAX_DIRS)
+                if (stopped())
                     return {};
+                if (visited >= MAX_DIRS)
+                    break;
                 std::error_code inner;
                 std::string name = it->path().filename().string();
                 std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -1920,7 +1924,7 @@ private:
                                 licences.insert(id);
                         }
                     }
-                    if (!packaged && !dump_content(it->path(), 2, &m_stop, &m_abort_scan).empty())
+                    if (!packaged && !dump_content(it->path(), 3, &m_stop, &m_abort_scan).empty())
                         add_dump_unique(it->path());
                 }
                 continue;
@@ -1950,8 +1954,10 @@ private:
 
                 std::error_code dir_ec;
                 for (fs::directory_iterator it(cur, dir_ec), end; !dir_ec && it != end; it.increment(dir_ec)) {
-                    if (scan_cancelled() || found_items >= MAX_CUSTOM_ITEMS)
+                    if (scan_cancelled())
                         return;
+                    if (found_items >= MAX_CUSTOM_ITEMS)
+                        break; // the Library still lists what was found
                     const fs::path p = it->path();
                     std::string name = p.filename().string();
                     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -2053,7 +2059,7 @@ private:
         for (const fs::path &folder : dumps) {
             if (scan_cancelled())
                 return;
-            const fs::path content = dump_content(folder, 2, &m_stop, &m_abort_scan);
+            const fs::path content = dump_content(folder, 3, &m_stop, &m_abort_scan);
             if (content.empty())
                 continue;
             vfe::LibraryItem item;
@@ -2129,15 +2135,16 @@ private:
         // Run network compatibility refresh and shortcut maintenance once per home
         // screen session, not on every USB/SMB/scan-folder update.
         if (!m_startup_tasks_done) {
-            m_startup_tasks_done = true;
             const bool pc_list = !scan_cancelled() && refresh_compat();
             const bool own_list = !scan_cancelled() && refresh_switch_compat();
             if (pc_list || own_list) {
                 fill_compat(library);
                 publish(library);
             }
-            if (!scan_cancelled())
+            if (!scan_cancelled()) {
                 remake_shortcuts();
+                m_startup_tasks_done = true; // a scan cut short leaves them to the next one
+            }
         }
     }
 
@@ -2646,10 +2653,10 @@ public:
 
     bool eject_usb(const std::string &volume_id, std::string &error) {
         const bool ok = switch_storage::eject_usb(volume_id, &error);
-        if (ok) {
+        if (ok)
             m_gen.fetch_add(1, std::memory_order_release);
-            m_rescan_needed.store(true, std::memory_order_release);
-        }
+        // The Library's scan was stopped for this, so it starts again either way.
+        m_rescan_needed.store(true, std::memory_order_release);
         return ok;
     }
 
@@ -2988,6 +2995,7 @@ private:
                 std::string err;
                 const bool ok = switch_storage::mount_smb(share, &err, &m_smb_cancel);
                 if (ok) {
+                    cfg = switch_storage::get_config(); // a scan folder may have changed while it connected
                     auto it = std::find_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
                         [&](const switch_storage::SmbShare &existing) { return existing.id == share.id; });
                     if (it != cfg.smb_shares.end())

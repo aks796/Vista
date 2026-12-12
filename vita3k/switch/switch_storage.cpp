@@ -1067,15 +1067,11 @@ void usb_status_changed(const UsbHsFsDevice *devices, u32 count, void *) {
             s_usb_devices.assign(devices, devices + count);
         s_usb_generation.fetch_add(1, std::memory_order_release);
     }
-    UsbChangeCallback cb = nullptr;
-    void *data = nullptr;
-    {
-        std::lock_guard lock(s_usb_callback_mutex);
-        cb = s_usb_callback;
-        data = s_usb_callback_data;
-    }
-    if (cb)
-        cb(data);
+    // Held during the call: set_usb_change_callback(nullptr) then returns only
+    // once no callback is running, and its object can be destroyed.
+    std::lock_guard lock(s_usb_callback_mutex);
+    if (s_usb_callback)
+        s_usb_callback(s_usb_callback_data);
 }
 
 struct SmbConnectResult {
@@ -1094,6 +1090,8 @@ void smb_connect_cb(smb2_context *, int status, void *, void *private_data) {
 Config parse_config_file() {
     Config cfg;
     FILE *f = std::fopen(STORAGE_CONFIG_PATH, "rb");
+    if (!f) // written, but not renamed before the power went
+        f = std::fopen(STORAGE_CONFIG_TMP, "rb");
     if (!f)
         return cfg;
 
@@ -1229,7 +1227,8 @@ bool write_config_file(const Config &cfg) {
         std::fprintf(f, "path=%s\n", sanitize_ini_value(clean_rel_path(sf.rel_path)).c_str());
         std::fprintf(f, "label=%s\n", sanitize_ini_value(sf.label).c_str());
     }
-    const bool ok = std::fflush(f) == 0 && std::fclose(f) == 0;
+    const bool flushed = std::fflush(f) == 0 && !std::ferror(f);
+    const bool ok = std::fclose(f) == 0 && flushed;
     if (!ok) {
         std::remove(STORAGE_CONFIG_TMP);
         return false;
@@ -1553,6 +1552,8 @@ bool mount_smb(const SmbShare &share, std::string *error, const std::atomic_bool
         s_smb_status[share.id] = { SmbState::Connecting, {} };
     }
 
+    // Before the mount: destroying its context ends a pending connect, which writes here.
+    SmbConnectResult conn;
     auto mount = std::make_shared<SmbMount>();
     mount->config = share;
     mount->context = smb2_init_context();
@@ -1573,7 +1574,6 @@ bool mount_smb(const SmbShare &share, std::string *error, const std::atomic_bool
         smb2_set_domain(mount->context, share.domain.c_str());
     mount->state.store(SmbState::Connecting, std::memory_order_release);
 
-    SmbConnectResult conn;
     int res = smb2_connect_share_async(mount->context, share.server.c_str(), share.share.c_str(),
         share.user.empty() ? nullptr : share.user.c_str(), smb_connect_cb, &conn);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
