@@ -156,6 +156,37 @@ void Frontend::rename_folder(int folder) {
         save_home();
 }
 
+// Everywhere Vista names the game, on its HOME Menu shortcut and for its icons
+// on SteamGridDB. An empty name is the game's own again.
+void Frontend::rename_game(int app) {
+    if (app < 0)
+        return;
+    const AppInfo &game = m_apps[app];
+    // The keyboard is the Latin one: a name it can't type is only its hint.
+    std::string name = game.title;
+    if (game.title == game.own_title && std::any_of(name.begin(), name.end(), [](unsigned char c) { return (c >= 0xD0 && c < 0xE0) || c >= 0xE3; }))
+        name.clear();
+    const std::string before = name;
+    if (!m_host.edit_text(std::string(m_lang("Rename")), name, 64, game.own_title) || name == before)
+        return;
+    std::replace_if(name.begin(), name.end(), [](unsigned char c) { return c < ' '; }, ' ');
+    name.erase(0, std::min(name.find_first_not_of(' '), name.size()));
+    name.erase(name.find_last_not_of(' ') + 1);
+    if (name == game.own_title)
+        name.clear();
+    if ((name.empty() ? game.own_title : name) == game.title)
+        return;
+    const std::string target = game.title_id + "\n" + name;
+    if (!m_host.start_job(Job::rename_game, target)) {
+        show_dialog("The name could not be saved.");
+        return;
+    }
+    m_working.active = true;
+    m_working.action = ACT_RENAME_GAME;
+    m_working.target = target;
+    m_working.label = m_lang("Renaming {}", game.title);
+}
+
 // The folder goes, and its icons take its place.
 void Frontend::remove_folder(int folder) {
     const int place = place_in(m_home, folder);

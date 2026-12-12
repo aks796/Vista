@@ -1322,6 +1322,46 @@ bool download_firmware(const std::function<void(float, const std::string &)> &pr
     return true;
 }
 
+// Names the player gave games: names.txt, a line of "<title id>=<name>" each.
+static std::mutex s_names_mutex;
+static std::map<std::string, std::string> &chosen_names() {
+    static std::map<std::string, std::string> names = [] {
+        std::map<std::string, std::string> read;
+        std::ifstream in(renderer::list_to_read(VITA3K_SWITCH_SD_DIR "names.txt"));
+        for (std::string line; std::getline(in, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                line.pop_back();
+            if (const size_t equals = line.find('='); equals != std::string::npos && equals > 0 && equals + 1 < line.size())
+                read[line.substr(0, equals)] = line.substr(equals + 1);
+        }
+        return read;
+    }();
+    return names;
+}
+
+// Empty: the game keeps its own.
+static std::string chosen_name(const std::string &title_id) {
+    const std::lock_guard<std::mutex> lock(s_names_mutex);
+    const auto it = chosen_names().find(title_id);
+    return it == chosen_names().end() ? std::string() : it->second;
+}
+
+static bool set_chosen_name(const std::string &title_id, const std::string &name) {
+    const std::lock_guard<std::mutex> lock(s_names_mutex);
+    std::map<std::string, std::string> names = chosen_names();
+    if (name.empty())
+        names.erase(title_id);
+    else
+        names[title_id] = name;
+    std::string text;
+    for (const auto &[id, given] : names)
+        text += id + "=" + given + "\n";
+    if (!renderer::replace_file(VITA3K_SWITCH_SD_DIR "names.txt", { { text.data(), text.size() } }))
+        return false;
+    chosen_names() = std::move(names);
+    return true;
+}
+
 // A game's name as its param.sfo gives it (in that language), from the folder
 // that holds its sce_sys.
 static std::string param_sfo_name(const fs::path &app, int language, const std::string &fallback) {
@@ -2282,6 +2322,26 @@ private:
             LOG_INFO("Icons: {} uses {}", id, url.empty() ? std::string("its own icon") : url);
             return true;
         }
+        if (job == vfe::Job::rename_game) {
+            // "<title id>\n<name>"; its HOME Menu shortcut is made again with it.
+            const size_t split = target.find('\n');
+            const std::string id = target.substr(0, split), name = split == std::string::npos ? std::string() : target.substr(split + 1);
+            const auto app_it = m_app_paths.find(id);
+            if (!safe_name(id) || app_it == m_app_paths.end() || !set_chosen_name(id, name)) {
+                LOG_ERROR("Names: {}'s could not be saved", id);
+                fail("The name could not be saved.");
+                return false;
+            }
+            LOG_INFO("Names: {} is {}", id, name.empty() ? std::string("called by its own again") : "\"" + name + "\"");
+            if (shortcuts_enabled(m_emuenv.cfg) && switch_shortcut_exists(id)) {
+                const fs::path app = ux0 / "app" / app_it->second;
+                const std::string chosen = chosen_icon(id);
+                std::string shortcut_error;
+                if (!switch_shortcut_create(id, game_name(app, id), chosen.empty() ? (app / "sce_sys/icon0.png").string() : chosen, shortcut_error))
+                    fail("The HOME Menu shortcut kept its old name: " + shortcut_error);
+            }
+            return true;
+        }
         const auto it = m_app_paths.find(target);
         if (!safe_name(target) || it == m_app_paths.end() || !safe_name(it->second)) {
             LOG_ERROR("Library: no installed game {}", target);
@@ -2297,7 +2357,7 @@ private:
                 m_job_message = "HOME Menu shortcuts are off. Settings \u203A System turns them on (they need sigpatches).";
                 return false;
             }
-            // Its name as the HOME menu shows it, from its param.sfo.
+            // Its name as the HOME menu shows it: the player's, else its param.sfo's.
             const std::string name = game_name(app, target);
             std::string error;
             const std::string chosen = chosen_icon(target);
@@ -2370,7 +2430,10 @@ private:
         m_job_message = message;
     }
 
-    std::string game_name(const fs::path &app, const std::string &fallback) { return param_sfo_name(app, m_emuenv.cfg.sys_lang, fallback); }
+    std::string game_name(const fs::path &app, const std::string &title_id) {
+        const std::string chosen = chosen_name(title_id);
+        return chosen.empty() ? param_sfo_name(app, m_emuenv.cfg.sys_lang, title_id) : chosen;
+    }
 
     // SteamGridDB: the game by its name, then its square artwork and icons,
     // their thumbnails fetched four at a time.
@@ -3313,6 +3376,7 @@ public:
                 : job == vfe::Job::add_shortcut ? "making a HOME menu shortcut for"
                 : job == vfe::Job::find_icons   ? "finding icons for"
                 : job == vfe::Job::set_icon     ? "setting the icon of"
+                : job == vfe::Job::rename_game  ? "renaming"
                 : job == vfe::Job::download_firmware ? "downloading the system software"
                 : job == vfe::Job::download_compiler ? "downloading the shader compiler"
                 : job == vfe::Job::delete_theme      ? "deleting the theme"
@@ -3747,13 +3811,15 @@ public:
         }
     }
 
-    bool edit_text(const std::string &title, std::string &text, int max_length) override {
+    bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint = {}) override {
         SwkbdConfig keyboard{};
         if (R_FAILED(swkbdCreate(&keyboard, 0)))
             return false;
         swkbdConfigMakePresetDefault(&keyboard);
         swkbdConfigSetHeaderText(&keyboard, title.c_str());
         swkbdConfigSetInitialText(&keyboard, text.c_str());
+        if (!hint.empty())
+            swkbdConfigSetGuideText(&keyboard, hint.c_str());
         swkbdConfigSetStringLenMax(&keyboard, static_cast<u32>(max_length));
         swkbdConfigSetType(&keyboard, SwkbdType_Latin);
         std::vector<char> output(static_cast<size_t>(max_length) * 4 + 1, 0);
@@ -4483,7 +4549,10 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         vfe::AppInfo app;
         const std::string path = entry.path.empty() ? entry.title_id : entry.path;
         app.title_id = entry.title_id;
-        app.title = entry.title.empty() ? entry.title_id : entry.title;
+        app.own_title = entry.title.empty() ? entry.title_id : entry.title;
+        app.title = chosen_name(entry.title_id);
+        if (app.title.empty())
+            app.title = app.own_title;
         app.version = entry.app_ver;
         app.app_dir = (emuenv.vita_fs_path / "ux0" / "app" / path).string();
         app.icon = chosen_icon(entry.title_id);
@@ -6351,7 +6420,9 @@ static std::vector<SwitchTrophyGroup> load_game_trophies(EmuEnvState &emuenv) {
 // The menu's header (the game) and its Trophies card (progress and the newest).
 static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &menu, const std::vector<SwitchTrophyGroup> &game_trophies) {
     overlay::quick_menu_game game;
-    game.title = emuenv.current_app_title.empty() ? emuenv.io.title_id : emuenv.current_app_title;
+    game.title = chosen_name(emuenv.io.title_id);
+    if (game.title.empty())
+        game.title = emuenv.current_app_title.empty() ? emuenv.io.title_id : emuenv.current_app_title;
     game.detail = emuenv.io.title_id;
     if (!emuenv.app_info.app_version.empty())
         game.detail += "      " + emuenv.app_info.app_version;

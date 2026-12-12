@@ -689,5 +689,8 @@
  "{} updates": "Обновлений: {}",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  статус из игр, проверенных в Vista, иначе из списка Vita3K для ПК",
  "·  status from Vita3K's PC list; it can differ here": "·  статус из списка Vita3K для ПК; здесь он может отличаться",
- "·  {} with no release yet are hidden": "·  скрыто без выпуска: {}"
+ "·  {} with no release yet are hidden": "·  скрыто без выпуска: {}",
+ "Renaming {}": "Переименование «{}»",
+ "The HOME Menu shortcut kept its old name: ": "У ярлыка в меню HOME осталось прежнее название: ",
+ "The name could not be saved.": "Не удалось сохранить название."
 }

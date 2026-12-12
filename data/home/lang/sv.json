@@ -689,5 +689,8 @@
  "{} updates": "{} uppdateringar",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  status från spel testade i Vista, annars från Vita3K:s PC-lista",
  "·  status from Vita3K's PC list; it can differ here": "·  status från Vita3K:s PC-lista; den kan skilja sig här",
- "·  {} with no release yet are hidden": "·  {} utan utgåva än är dolda"
+ "·  {} with no release yet are hidden": "·  {} utan utgåva än är dolda",
+ "Renaming {}": "Byter namn på {}",
+ "The HOME Menu shortcut kept its old name: ": "Genvägen på HOME-menyn behöll sitt gamla namn: ",
+ "The name could not be saved.": "Namnet kunde inte sparas."
 }

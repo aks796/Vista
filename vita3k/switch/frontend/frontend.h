@@ -165,14 +165,15 @@ struct Library {
 
 // Work the host does on a thread of its own while the screen waits.
 // find_icons: SteamGridDB's choices for a game (take_icon_choices); set_icon:
-// "<title id>\n<url>" (no url: the game's own icon again).
+// "<title id>\n<url>" (no url: the game's own icon again); rename_game:
+// "<title id>\n<name>" (no name: the game's own again).
 // store_download: "<repo>\n<asset>" from the Store into the install folder
 // (job_output names the file);
 // download_firmware: Sony's system software into the install folder;
 // download_compiler: the shader compiler into ur0:data (job_progress says how far).
 // theme_download: StoreTheme::line() of a theme into the install folder's Themes
 // (job_output names the file).
-enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler, store_download, theme_download, delete_theme };
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, rename_game, download_firmware, download_compiler, store_download, theme_download, delete_theme };
 
 // Software Update (Settings): this Vista, the newest on GitHub, and Xenosphere
 // on this Switch. The host checks at the home screen's start (nothing happens
@@ -403,8 +404,9 @@ public:
     virtual bool default_settings(SettingsScope &scope) { return false; }
     // What Vita3K-nx has that Vista lacks (nothing is moved yet).
     virtual BringOver find_vita3k_nx() { return {}; }
-    // The console's keyboard; false when nothing was typed (cancelled).
-    virtual bool edit_text(const std::string &title, std::string &text, int max_length) { return false; }
+    // The console's keyboard; false when nothing was typed (cancelled). The
+    // hint shows while the field is empty.
+    virtual bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint = {}) { return false; }
     // Small choices the screen remembers (the Library's order).
     virtual std::string preference(const std::string &key) { return {}; }
     // SteamGridDB keys found on the card (setup offers them), each key once.
@@ -546,7 +548,8 @@ public:
 
 struct AppInfo {
     std::string title_id;
-    std::string title;
+    std::string title; // the name the player gave it, else its own
+    std::string own_title; // its param.sfo's
     std::string version;
     std::string app_dir; // the host path of ux0:app/<id>
     std::string icon; // an icon the player chose (SteamGridDB), else its icon0.png

@@ -689,5 +689,8 @@
  "{} updates": "Aktualizacje: {}",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  stan z gier przetestowanych w Vista, a jeśli ich brak – z listy Vita3K na PC",
  "·  status from Vita3K's PC list; it can differ here": "·  stan z listy Vita3K na PC; tutaj może się różnić",
- "·  {} with no release yet are hidden": "·  ukryte bez wydania: {}"
+ "·  {} with no release yet are hidden": "·  ukryte bez wydania: {}",
+ "Renaming {}": "Zmiana nazwy: {}",
+ "The HOME Menu shortcut kept its old name: ": "Skrót w menu HOME zachował starą nazwę: ",
+ "The name could not be saved.": "Nie udało się zapisać nazwy."
 }

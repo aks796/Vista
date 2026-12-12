@@ -689,5 +689,8 @@
  "{} updates": "업데이트 {}개",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  상태는 Vista에서 테스트한 게임 기준이며, 없으면 Vita3K PC판 목록 기준입니다",
  "·  status from Vita3K's PC list; it can differ here": "·  상태는 Vita3K PC판 목록 기준이며, 여기서는 다를 수 있습니다",
- "·  {} with no release yet are hidden": "·  릴리스가 없는 {}개는 숨겨짐"
+ "·  {} with no release yet are hidden": "·  릴리스가 없는 {}개는 숨겨짐",
+ "Renaming {}": "{}의 이름을 변경하는 중",
+ "The HOME Menu shortcut kept its old name: ": "HOME 메뉴 바로 가기는 이전 이름 그대로입니다: ",
+ "The name could not be saved.": "이름을 저장할 수 없습니다."
 }

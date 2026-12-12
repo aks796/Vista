@@ -689,5 +689,8 @@
  "{} updates": "{} päivitystä",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  tila Vistassa testatuista peleistä, muuten Vita3K:n PC-listasta",
  "·  status from Vita3K's PC list; it can differ here": "·  tila Vita3K:n PC-listasta; täällä se voi poiketa",
- "·  {} with no release yet are hidden": "·  {} julkaisematonta on piilotettu"
+ "·  {} with no release yet are hidden": "·  {} julkaisematonta on piilotettu",
+ "Renaming {}": "Nimetään uudelleen: {}",
+ "The HOME Menu shortcut kept its old name: ": "HOME-valikon pikakuvake säilytti vanhan nimensä: ",
+ "The name could not be saved.": "Nimeä ei voitu tallentaa."
 }

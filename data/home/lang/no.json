@@ -689,5 +689,8 @@
  "{} updates": "{} oppdateringer",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  status fra spill testet i Vista, ellers fra Vita3Ks pc-liste",
  "·  status from Vita3K's PC list; it can differ here": "·  status fra Vita3Ks pc-liste; den kan avvike her",
- "·  {} with no release yet are hidden": "·  {} uten utgivelse ennå er skjult"
+ "·  {} with no release yet are hidden": "·  {} uten utgivelse ennå er skjult",
+ "Renaming {}": "Gir {} nytt navn",
+ "The HOME Menu shortcut kept its old name: ": "Snarveien i HOME-menyen beholdt det gamle navnet: ",
+ "The name could not be saved.": "Navnet kunne ikke lagres."
 }

@@ -689,5 +689,8 @@
  "{} updates": "{} 項更新",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  狀態取自在 Vista 上測試過的遊戲，否則取自 Vita3K 電腦版清單",
  "·  status from Vita3K's PC list; it can differ here": "·  狀態取自 Vita3K 電腦版清單，在此可能不同",
- "·  {} with no release yet are hidden": "·  已隱藏 {} 個尚無發行版本的項目"
+ "·  {} with no release yet are hidden": "·  已隱藏 {} 個尚無發行版本的項目",
+ "Renaming {}": "正在重新命名「{}」",
+ "The HOME Menu shortcut kept its old name: ": "HOME選單捷徑仍使用舊名稱： ",
+ "The name could not be saved.": "無法儲存名稱。"
 }

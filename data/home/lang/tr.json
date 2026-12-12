@@ -689,5 +689,8 @@
  "{} updates": "{} güncelleme",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  durum Vista'da test edilen oyunlardan, yoksa Vita3K'nın PC listesinden",
  "·  status from Vita3K's PC list; it can differ here": "·  durum Vita3K'nın PC listesinden; burada farklı olabilir",
- "·  {} with no release yet are hidden": "·  henüz sürümü olmayan {} port gizlendi"
+ "·  {} with no release yet are hidden": "·  henüz sürümü olmayan {} port gizlendi",
+ "Renaming {}": "Yeniden adlandırılıyor: {}",
+ "The HOME Menu shortcut kept its old name: ": "HOME Menüsü kısayolu eski adını korudu: ",
+ "The name could not be saved.": "Ad kaydedilemedi."
 }

@@ -689,5 +689,8 @@
  "{} updates": "アップデート {}件",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  状態はVistaでテストされたゲームによるもので、ない場合はVita3KのPC版リストによります",
  "·  status from Vita3K's PC list; it can differ here": "·  状態はVita3KのPC版リストによるもので、ここでは異なる場合があります",
- "·  {} with no release yet are hidden": "·  未リリースの{}本は非表示"
+ "·  {} with no release yet are hidden": "·  未リリースの{}本は非表示",
+ "Renaming {}": "{}の名前を変更しています",
+ "The HOME Menu shortcut kept its old name: ": "HOMEメニューのショートカットは元の名前のままです: ",
+ "The name could not be saved.": "名前を保存できませんでした。"
 }

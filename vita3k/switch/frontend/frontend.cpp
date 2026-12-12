@@ -118,7 +118,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER,
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME,
     ACT_EXP_INSTALL = 200, ACT_EXP_INSTALL_ZRIF, ACT_EXP_OPEN_DIR, ACT_EXP_TOGGLE_SCAN, ACT_EXP_INSTALL_FOLDER, ACT_EXP_INSTALL_CURRENT_FOLDER, ACT_EXP_SMB_CONNECT, ACT_EXP_SMB_DISCONNECT, ACT_EXP_SMB_EDIT, ACT_EXP_SMB_DELETE, ACT_EXP_SMB_DELETE_CONFIRM, ACT_EXP_USB_EJECT };
 
 // The bar the button hints sit on.
@@ -258,6 +258,9 @@ public:
         : m_host(host)
         , m_apps(apps)
         , m_options(options) {
+        for (AppInfo &app : m_apps)
+            if (app.own_title.empty())
+                app.own_title = app.title;
         std::stable_sort(m_apps.begin(), m_apps.end(), [](const AppInfo &a, const AppInfo &b) {
             return lowercase(a.title) < lowercase(b.title);
         });
@@ -350,6 +353,7 @@ private:
     int make_folder(const std::string &name, int place);
     bool ask_folder_name(std::string &name);
     void rename_folder(int folder);
+    void rename_game(int app);
     void remove_folder(int folder);
     bool new_folder(int app);
     void put_in_folder(int app, int folder);
@@ -3320,7 +3324,8 @@ void Frontend::rebuild_rows() {
     for (int i = 0; i < app_count(); i++)
         if (is_game(i))
             installed.push_back(i);
-    // By name (m_apps' order), or the biggest, most played, last played or
+    std::stable_sort(installed.begin(), installed.end(), [this](int a, int b) { return lowercase(m_apps[a].title) < lowercase(m_apps[b].title); });
+    // By name, or the biggest, most played, last played or
     // newest first; any not known go last, by name.
     const auto value_of = [this](int app) -> int64_t {
         const std::string &id = m_apps[app].title_id;
@@ -3518,7 +3523,7 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
         { "Delete saved data", ACT_DELETE_SAVES, true } };
     // A HOME menu shortcut is an installed title: only when Settings allow them.
-    menu.items.insert(menu.items.begin() + 2, { "Choose icon", ACT_ICON });
+    menu.items.insert(menu.items.begin() + 2, { { "Rename", ACT_RENAME_GAME }, { "Choose icon", ACT_ICON } });
     if (m_host.shortcuts_available())
         menu.items.insert(menu.items.begin() + 2, { "Add to HOME Menu", ACT_SHORTCUT });
     m_menu = std::move(menu);
@@ -3778,6 +3783,9 @@ void Frontend::act(int action) {
     case ACT_RENAME_FOLDER:
         rename_folder(app_index(target));
         break;
+    case ACT_RENAME_GAME:
+        rename_game(app_index(target));
+        break;
     case ACT_REMOVE_FOLDER:
         remove_folder(app_index(target));
         save_home();
@@ -3969,6 +3977,17 @@ void Frontend::finish_job(bool ok) {
             const std::string why = m_host.job_message();
             show_dialog(m_lang("No icons were found for {}.", name) + " " + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
         }
+        return;
+    }
+    if (m_working.action == ACT_RENAME_GAME) {
+        const size_t split = m_working.target.find('\n');
+        const std::string name = m_working.target.substr(split + 1);
+        if (const int app = app_index(m_working.target.substr(0, split)); ok && app >= 0) {
+            m_apps[app].title = name.empty() ? m_apps[app].own_title : name;
+            rebuild_rows();
+        }
+        if (const std::string why = m_host.job_message(); !why.empty())
+            show_dialog(why);
         return;
     }
     if (m_working.action == ACT_SHORTCUT) {

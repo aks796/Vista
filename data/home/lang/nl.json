@@ -689,5 +689,8 @@
  "{} updates": "{} updates",
  "·  status from games tested on Vista, else Vita3K's PC list": "·  status uit games die op Vista getest zijn, anders uit de pc-lijst van Vita3K",
  "·  status from Vita3K's PC list; it can differ here": "·  status uit de pc-lijst van Vita3K; kan hier afwijken",
- "·  {} with no release yet are hidden": "·  {} zonder release verborgen"
+ "·  {} with no release yet are hidden": "·  {} zonder release verborgen",
+ "Renaming {}": "Naam van {} wijzigen",
+ "The HOME Menu shortcut kept its old name: ": "De snelkoppeling in het HOME-menu heeft de oude naam behouden: ",
+ "The name could not be saved.": "De naam kon niet worden opgeslagen."
 }
