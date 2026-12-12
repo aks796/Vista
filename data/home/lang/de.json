@@ -185,7 +185,7 @@
  "Frame gen: Off": "Frame-Generierung: Aus",
  "Frame gen: On": "Frame-Generierung: An",
  "Frame generation": "Frame-Generierung",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Die Frame-Generierung braucht Lossless.dll aus deiner eigenen Kopie von Lossless Scaling. Lege sie unter SD-Karte › switch/vista/lsfg ab.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Die Frame-Generierung braucht Lossless.dll aus deiner eigenen Kopie von Lossless Scaling. Lege sie unter SD-Karte › config/lsfg ab.",
  "Frame generation quality": "Qualität der Frame-Generierung",
  "Free  ·  {} of game files": "Kostenlos  ·  {} Spieldateien",
  "Free to play": "Kostenlos spielbar",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} ohne Release ausgeblendet",
  "Renaming {}": "{} wird umbenannt",
  "The HOME Menu shortcut kept its old name: ": "Die Verknüpfung im HOME-Menü hat ihren alten Namen behalten: ",
- "The name could not be saved.": "Der Name konnte nicht gespeichert werden."
+ "The name could not be saved.": "Der Name konnte nicht gespeichert werden.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll konnte nicht verschoben werden. Vista benutzt sie weiter am bisherigen Ort.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista verschiebt Lossless.dll jetzt nach SD-Karte › config/lsfg, den gemeinsamen Ordner für Homebrew mit Frame-Generierung.",
+ "Delete the extra Lossless.dll?": "Überzählige Lossless.dll löschen?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "In SD-Karte › config/lsfg, dem gemeinsamen Ordner für Homebrew mit Frame-Generierung, liegt schon eine Lossless.dll. Soll die Kopie in switch/vista/lsfg gelöscht werden?",
+ "Lossless.dll could not be deleted.": "Lossless.dll konnte nicht gelöscht werden."
 }

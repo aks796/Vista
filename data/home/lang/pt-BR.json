@@ -185,7 +185,7 @@
  "Frame gen: Off": "Geração de quadros: Desativada",
  "Frame gen: On": "Geração de quadros: Ativada",
  "Frame generation": "Geração de quadros",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "A geração de quadros precisa do Lossless.dll da sua própria cópia do Lossless Scaling. Coloque-o em cartão SD › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "A geração de quadros precisa do Lossless.dll da sua própria cópia do Lossless Scaling. Coloque-o em cartão SD › config/lsfg.",
  "Frame generation quality": "Qualidade da geração de quadros",
  "Free  ·  {} of game files": "Grátis  ·  {} de arquivos do jogo",
  "Free to play": "Grátis para jogar",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} ainda sem versão estão ocultos",
  "Renaming {}": "Renomeando {}",
  "The HOME Menu shortcut kept its old name: ": "O atalho do Menu HOME manteve o nome antigo: ",
- "The name could not be saved.": "Não foi possível salvar o nome."
+ "The name could not be saved.": "Não foi possível salvar o nome.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Não foi possível mover Lossless.dll. O Vista continua usando o arquivo onde ele está.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "O Vista vai mover agora o Lossless.dll para cartão SD › config/lsfg, a pasta compartilhada para homebrew que usa geração de quadros.",
+ "Delete the extra Lossless.dll?": "Excluir o Lossless.dll extra?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Cartão SD › config/lsfg, a pasta compartilhada para homebrew que usa geração de quadros, já tem o Lossless.dll. Excluir a cópia em switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Não foi possível excluir Lossless.dll."
 }

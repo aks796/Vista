@@ -382,6 +382,9 @@ struct ExplorerListing {
     bool has_installables = false;
 };
 
+// Lossless.dll in Vista's own folder: not there, only there, or in the shared one too.
+enum class LosslessFile { none, own, both };
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -412,6 +415,11 @@ public:
     // SteamGridDB keys found on the card (setup offers them), each key once.
     virtual std::vector<FoundKey> find_steamgriddb_keys() { return {}; }
     virtual void set_preference(const std::string &key, const std::string &value) {}
+    // Lossless.dll in Vista's own folder: moving it to the one homebrew shares, or
+    // deleting it when that has one already.
+    virtual LosslessFile lossless_file() { return LosslessFile::none; }
+    virtual bool share_lossless() { return false; }
+    virtual bool delete_own_lossless() { return false; }
 
     // Sound: the host plays what `mixer` renders until stop_audio.
     virtual void start_audio(Mixer &mixer) {}

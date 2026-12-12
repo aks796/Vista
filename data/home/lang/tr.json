@@ -185,7 +185,7 @@
  "Frame gen: Off": "Kare üretimi: Kapalı",
  "Frame gen: On": "Kare üretimi: Açık",
  "Frame generation": "Kare üretimi",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Kare üretimi için kendi Lossless Scaling kopyanızdaki Lossless.dll gerekir. Onu SD kart › switch/vista/lsfg klasörüne koyun.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Kare üretimi için kendi Lossless Scaling kopyanızdaki Lossless.dll gerekir. Onu SD kart › config/lsfg klasörüne koyun.",
  "Frame generation quality": "Kare üretimi kalitesi",
  "Free  ·  {} of game files": "Ücretsiz  ·  {} oyun dosyası",
  "Free to play": "Oynaması ücretsiz",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  henüz sürümü olmayan {} port gizlendi",
  "Renaming {}": "Yeniden adlandırılıyor: {}",
  "The HOME Menu shortcut kept its old name: ": "HOME Menüsü kısayolu eski adını korudu: ",
- "The name could not be saved.": "Ad kaydedilemedi."
+ "The name could not be saved.": "Ad kaydedilemedi.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll taşınamadı. Vista onu bulunduğu yerden kullanmaya devam ediyor.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista şimdi Lossless.dll dosyasını kare üretimi kullanan homebrew için ortak klasöre taşıyacak: SD kart › config/lsfg.",
+ "Delete the extra Lossless.dll?": "Fazladan Lossless.dll silinsin mi?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Kare üretimi kullanan homebrew için ortak klasör olan SD kart › config/lsfg içinde zaten Lossless.dll var. switch/vista/lsfg içindeki kopya silinsin mi?",
+ "Lossless.dll could not be deleted.": "Lossless.dll silinemedi."
 }

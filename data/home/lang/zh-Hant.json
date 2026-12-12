@@ -185,7 +185,7 @@
  "Frame gen: Off": "影格生成：關閉",
  "Frame gen: On": "影格生成：開啟",
  "Frame generation": "影格生成",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "影格生成需要您自己的 Lossless Scaling 中的 Lossless.dll。請將它放入 SD 卡 › switch/vista/lsfg。",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "影格生成需要您自己的 Lossless Scaling 中的 Lossless.dll。請將它放入 SD 卡 › config/lsfg。",
  "Frame generation quality": "影格生成品質",
  "Free  ·  {} of game files": "免費  ·  {} 的遊戲檔案",
  "Free to play": "免費遊玩",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  已隱藏 {} 個尚無發行版本的項目",
  "Renaming {}": "正在重新命名「{}」",
  "The HOME Menu shortcut kept its old name: ": "HOME選單捷徑仍使用舊名稱： ",
- "The name could not be saved.": "無法儲存名稱。"
+ "The name could not be saved.": "無法儲存名稱。",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "無法移動 Lossless.dll。Vista 仍會使用原位置的檔案。",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista 現在會將 Lossless.dll 移到 SD 卡 › config/lsfg，這是使用影格生成的自製軟體的共用資料夾。",
+ "Delete the extra Lossless.dll?": "刪除多餘的 Lossless.dll？",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "使用影格生成的自製軟體的共用資料夾 SD 卡 › config/lsfg 中已有 Lossless.dll。要刪除 switch/vista/lsfg 中的檔案嗎？",
+ "Lossless.dll could not be deleted.": "無法刪除 Lossless.dll。"
 }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vita3K team
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <renderer/lsfg_file.h>
 #include <renderer/vulkan/lsfg.h>
 #include <renderer/vulkan/state.h>
 
@@ -166,11 +167,7 @@ bool RequestHighRefreshLocked(bool request)
 
 bool is_dll_installed()
 {
-  std::FILE* file = std::fopen(DLL_PATH, "rb");
-  if (!file)
-    return false;
-  std::fclose(file);
-  return true;
+  return lsfg_file::is_installed();
 }
 
 void begin_session(bool prepare, bool start_on, float flow_scale, bool performance_mode, bool output_120hz)
@@ -406,7 +403,7 @@ vk::Result present(VKState& state, const vk::PresentInfoKHR& present_info)
         .extent = s_state.extent,
         .swapchain_images = s_state.images.data(),
         .swapchain_image_count = static_cast<std::uint32_t>(s_state.images.size()),
-        .shader_dll_path = DLL_PATH,
+        .shader_dll_path = lsfg_file::path(),
         .flow_scale = flow_scale,
         .performance_mode = s_state.performance_mode,
     };

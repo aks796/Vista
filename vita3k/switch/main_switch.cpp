@@ -47,6 +47,7 @@
 #include <overlay/pause_overlay.h>
 #include <overlay/words.h>
 #include <renderer/functions.h>
+#include <renderer/lsfg_file.h>
 #include <renderer/shaders.h>
 #include <renderer/vulkan/lsfg.h>
 #include <renderer/deko3d/lsfg_session.h>
@@ -3741,7 +3742,7 @@ public:
             for (vfe::SettingsPage &page : out.pages)
                 for (vfe::Setting &setting : page.settings)
                     if (setting.key == "switch-lsfg-enabled")
-                        setting.locked = "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card \u203A switch/vista/lsfg.";
+                        setting.locked = "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card \u203A config/lsfg.";
         }
         if (!game) {
             add_vita_theme_choices(out.pages);
@@ -3838,6 +3839,8 @@ public:
             return m_emuenv.cfg.switch_offers_seen;
         if (key == "support-asked")
             return m_emuenv.cfg.switch_support_asked;
+        if (key == "lossless-notice")
+            return m_emuenv.cfg.switch_lossless_notice;
         if (key == "update-seen")
             return m_emuenv.cfg.switch_update_seen;
         if (key == "xenosphere-seen")
@@ -3962,6 +3965,7 @@ public:
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
             : key == "support-asked"                 ? &m_emuenv.cfg.switch_support_asked
+            : key == "lossless-notice"               ? &m_emuenv.cfg.switch_lossless_notice
             : key == "update-seen"                   ? &m_emuenv.cfg.switch_update_seen
             : key == "xenosphere-seen"               ? &m_emuenv.cfg.switch_xenosphere_seen
             : key == "steamgriddb-key"               ? &m_emuenv.cfg.switch_steamgriddb_key
@@ -3970,6 +3974,28 @@ public:
             *setting = value;
             config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
         }
+    }
+
+    vfe::LosslessFile lossless_file() override {
+        namespace file = renderer::lsfg_file;
+        return !file::exists(file::OWN_PATH) ? vfe::LosslessFile::none
+            : file::exists(file::SHARED_PATH) ? vfe::LosslessFile::both
+                                              : vfe::LosslessFile::own;
+    }
+
+    bool delete_own_lossless() override {
+        const bool deleted = renderer::lsfg_file::delete_own();
+        LOG_INFO("Home screen: {} {}", renderer::lsfg_file::OWN_PATH, deleted ? "deleted, the shared one is used" : "could not be deleted");
+        return deleted;
+    }
+
+    bool share_lossless() override {
+        const bool moved = renderer::lsfg_file::share();
+        if (moved)
+            LOG_INFO("Home screen: Lossless.dll moved to {}", renderer::lsfg_file::SHARED_PATH);
+        else
+            LOG_WARN("Home screen: Lossless.dll could not be moved to {}", renderer::lsfg_file::SHARED_PATH);
+        return moved;
     }
 
     vfe::BringOver find_vita3k_nx() override {

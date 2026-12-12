@@ -185,7 +185,7 @@
  "Frame gen: Off": "Framegeneratie: Uit",
  "Frame gen: On": "Framegeneratie: Aan",
  "Frame generation": "Framegeneratie",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Framegeneratie heeft Lossless.dll uit je eigen exemplaar van Lossless Scaling nodig. Zet het in SD-kaart › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Framegeneratie heeft Lossless.dll uit je eigen exemplaar van Lossless Scaling nodig. Zet het in SD-kaart › config/lsfg.",
  "Frame generation quality": "Kwaliteit van framegeneratie",
  "Free  ·  {} of game files": "Gratis  ·  {} aan spelbestanden",
  "Free to play": "Gratis te spelen",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} zonder release verborgen",
  "Renaming {}": "Naam van {} wijzigen",
  "The HOME Menu shortcut kept its old name: ": "De snelkoppeling in het HOME-menu heeft de oude naam behouden: ",
- "The name could not be saved.": "De naam kon niet worden opgeslagen."
+ "The name could not be saved.": "De naam kon niet worden opgeslagen.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll kon niet worden verplaatst. Vista gebruikt het nog steeds op de huidige plek.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista verplaatst Lossless.dll nu naar SD-kaart › config/lsfg, de gedeelde map voor homebrew met framegeneratie.",
+ "Delete the extra Lossless.dll?": "De extra Lossless.dll verwijderen?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "SD-kaart › config/lsfg, de gedeelde map voor homebrew met framegeneratie, heeft al een Lossless.dll. Het exemplaar in switch/vista/lsfg verwijderen?",
+ "Lossless.dll could not be deleted.": "Lossless.dll kon niet worden verwijderd."
 }

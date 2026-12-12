@@ -27,8 +27,7 @@ struct VKState;
 namespace lsfg {
 
 // Lossless Scaling ships these shaders separately. Vita3K never bundles the
-// proprietary DLL; users provide it beside the Switch port's data files.
-constexpr const char *DLL_PATH = VITA3K_SWITCH_SD_DIR "lsfg/Lossless.dll";
+// proprietary DLL; users provide it (renderer/lsfg_file.h says where).
 
 // output_120hz: allow the docked 120 Hz mode for 50/60 FPS games.
 // Ready when prepare (frame generation on in Settings, for every game or for this one, with

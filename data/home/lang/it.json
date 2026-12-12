@@ -185,7 +185,7 @@
  "Frame gen: Off": "Generazione frame: Disattivata",
  "Frame gen: On": "Generazione frame: Attivata",
  "Frame generation": "Generazione frame",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "La generazione frame richiede Lossless.dll dalla tua copia di Lossless Scaling. Mettilo in scheda SD › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "La generazione frame richiede Lossless.dll dalla tua copia di Lossless Scaling. Mettilo in scheda SD › config/lsfg.",
  "Frame generation quality": "Qualità della generazione frame",
  "Free  ·  {} of game files": "Gratis  ·  {} di file del gioco",
  "Free to play": "Gratis",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  nascosti perché senza versione: {}",
  "Renaming {}": "Modifica del nome di {}",
  "The HOME Menu shortcut kept its old name: ": "Il collegamento nel menu HOME ha mantenuto il vecchio nome: ",
- "The name could not be saved.": "Impossibile salvare il nome."
+ "The name could not be saved.": "Impossibile salvare il nome.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Impossibile spostare Lossless.dll. Vista continua a usarlo dove si trova.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista ora sposterà Lossless.dll in scheda SD › config/lsfg, la cartella condivisa per gli homebrew che usano la generazione frame.",
+ "Delete the extra Lossless.dll?": "Eliminare il Lossless.dll in più?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Scheda SD › config/lsfg, la cartella condivisa per gli homebrew che usano la generazione frame, contiene già Lossless.dll. Eliminare la copia in switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Impossibile eliminare Lossless.dll."
 }

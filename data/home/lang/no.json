@@ -185,7 +185,7 @@
  "Frame gen: Off": "Bildegenerering: Av",
  "Frame gen: On": "Bildegenerering: På",
  "Frame generation": "Bildegenerering",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Bildegenerering trenger Lossless.dll fra din egen kopi av Lossless Scaling. Legg den i SD-kort › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Bildegenerering trenger Lossless.dll fra din egen kopi av Lossless Scaling. Legg den i SD-kort › config/lsfg.",
  "Frame generation quality": "Kvalitet på bildegenerering",
  "Free  ·  {} of game files": "Gratis  ·  {} spillfiler",
  "Free to play": "Gratis å spille",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} uten utgivelse ennå er skjult",
  "Renaming {}": "Gir {} nytt navn",
  "The HOME Menu shortcut kept its old name: ": "Snarveien i HOME-menyen beholdt det gamle navnet: ",
- "The name could not be saved.": "Navnet kunne ikke lagres."
+ "The name could not be saved.": "Navnet kunne ikke lagres.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll kunne ikke flyttes. Vista bruker den fortsatt der den ligger.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista flytter nå Lossless.dll til SD-kort › config/lsfg, den felles mappen for homebrew som bruker bildegenerering.",
+ "Delete the extra Lossless.dll?": "Slette den ekstra Lossless.dll?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "SD-kort › config/lsfg, den felles mappen for homebrew som bruker bildegenerering, har allerede Lossless.dll. Vil du slette kopien i switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Lossless.dll kunne ikke slettes."
 }

@@ -206,6 +206,19 @@ public:
             return "1";
         return m_preferences[key];
     }
+    // PREVIEW_LOSSLESS=own: Lossless.dll is in Vista's own folder; fail: and can't be moved; both: in the shared one too.
+    vfe::LosslessFile lossless_file() override {
+        const char *state = std::getenv("PREVIEW_LOSSLESS");
+        return !state ? vfe::LosslessFile::none : std::string(state) == "both" ? vfe::LosslessFile::both : vfe::LosslessFile::own;
+    }
+    bool share_lossless() override {
+        std::printf("Lossless.dll moves\n");
+        return std::string(std::getenv("PREVIEW_LOSSLESS")) == "own";
+    }
+    bool delete_own_lossless() override {
+        std::printf("Vista's Lossless.dll is deleted\n");
+        return true;
+    }
     // PREVIEW_FOUND_KEYS="sphaira=KEY;tico=KEY": keys as if other apps had them.
     std::vector<vfe::FoundKey> find_steamgriddb_keys() override {
         std::vector<vfe::FoundKey> found;

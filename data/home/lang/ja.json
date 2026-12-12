@@ -185,7 +185,7 @@
  "Frame gen: Off": "フレーム生成：オフ",
  "Frame gen: On": "フレーム生成：オン",
  "Frame generation": "フレーム生成",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "フレーム生成には、お持ちのLossless ScalingのLossless.dllが必要です。SDカード › switch/vista/lsfgに入れてください。",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "フレーム生成には、お持ちのLossless ScalingのLossless.dllが必要です。SDカード › config/lsfgに入れてください。",
  "Frame generation quality": "フレーム生成の品質",
  "Free  ·  {} of game files": "無料  ·  ゲームファイル {}",
  "Free to play": "無料で遊べる",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  未リリースの{}本は非表示",
  "Renaming {}": "{}の名前を変更しています",
  "The HOME Menu shortcut kept its old name: ": "HOMEメニューのショートカットは元の名前のままです: ",
- "The name could not be saved.": "名前を保存できませんでした。"
+ "The name could not be saved.": "名前を保存できませんでした。",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dllを移動できませんでした。Vistaは今の場所のまま使用します。",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "これからLossless.dllを、フレーム生成を使うHomebrewの共有フォルダー、SDカード › config/lsfgに移動します。",
+ "Delete the extra Lossless.dll?": "余分なLossless.dllを削除しますか？",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "フレーム生成を使うHomebrewの共有フォルダー、SDカード › config/lsfgには、すでにLossless.dllがあります。switch/vista/lsfgにあるほうを削除しますか？",
+ "Lossless.dll could not be deleted.": "Lossless.dllを削除できませんでした。"
 }

@@ -185,7 +185,7 @@
  "Frame gen: Off": "Ger. de fotogramas: Desligada",
  "Frame gen: On": "Ger. de fotogramas: Ligada",
  "Frame generation": "Geração de fotogramas",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "A geração de fotogramas precisa do Lossless.dll da sua própria cópia do Lossless Scaling. Coloque-o em cartão SD › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "A geração de fotogramas precisa do Lossless.dll da sua própria cópia do Lossless Scaling. Coloque-o em cartão SD › config/lsfg.",
  "Frame generation quality": "Qualidade da geração de fotogramas",
  "Free  ·  {} of game files": "Gratuito  ·  {} de ficheiros do jogo",
  "Free to play": "Gratuito para jogar",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} ainda sem versão estão ocultas",
  "Renaming {}": "A mudar o nome de {}",
  "The HOME Menu shortcut kept its old name: ": "O atalho do Menu HOME manteve o nome antigo: ",
- "The name could not be saved.": "Não foi possível guardar o nome."
+ "The name could not be saved.": "Não foi possível guardar o nome.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Não foi possível mover Lossless.dll. O Vista continua a usá-lo onde está.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "O Vista vai agora mover o Lossless.dll para cartão SD › config/lsfg, a pasta partilhada para homebrew que usa geração de fotogramas.",
+ "Delete the extra Lossless.dll?": "Eliminar o Lossless.dll a mais?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Cartão SD › config/lsfg, a pasta partilhada para homebrew que usa geração de fotogramas, já tem o Lossless.dll. Eliminar a cópia em switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Não foi possível eliminar Lossless.dll."
 }

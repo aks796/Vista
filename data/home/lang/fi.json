@@ -185,7 +185,7 @@
  "Frame gen: Off": "Kuvien luonti: Pois",
  "Frame gen: On": "Kuvien luonti: Päällä",
  "Frame generation": "Kuvien luonti",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Kuvien luonti tarvitsee Lossless.dll-tiedoston omasta Lossless Scaling -kopiostasi. Laita se kansioon SD-kortti › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Kuvien luonti tarvitsee Lossless.dll-tiedoston omasta Lossless Scaling -kopiostasi. Laita se kansioon SD-kortti › config/lsfg.",
  "Frame generation quality": "Kuvien luonnin laatu",
  "Free  ·  {} of game files": "Ilmainen  ·  {} pelitiedostoja",
  "Free to play": "Pelaa ilmaiseksi",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  {} julkaisematonta on piilotettu",
  "Renaming {}": "Nimetään uudelleen: {}",
  "The HOME Menu shortcut kept its old name: ": "HOME-valikon pikakuvake säilytti vanhan nimensä: ",
- "The name could not be saved.": "Nimeä ei voitu tallentaa."
+ "The name could not be saved.": "Nimeä ei voitu tallentaa.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll-tiedostoa ei voitu siirtää. Vista käyttää sitä edelleen nykyisestä paikasta.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista siirtää nyt Lossless.dll-tiedoston kansioon SD-kortti › config/lsfg, joka on kuvien luontia käyttävien homebrew-ohjelmien yhteinen kansio.",
+ "Delete the extra Lossless.dll?": "Poistetaanko ylimääräinen Lossless.dll?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Kansiossa SD-kortti › config/lsfg, kuvien luontia käyttävien homebrew-ohjelmien yhteisessä kansiossa, on jo Lossless.dll. Poistetaanko kopio kansiosta switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Lossless.dll-tiedostoa ei voitu poistaa."
 }

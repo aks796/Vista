@@ -18,6 +18,7 @@
 #include <renderer/deko3d/lsfg.h>
 
 #include <renderer/deko3d/state.h>
+#include <renderer/lsfg_file.h>
 
 #include <util/align.h>
 #include <util/log.h>
@@ -35,8 +36,6 @@ namespace renderer::deko3d {
 
 namespace lsfg {
 
-// shared with the Vulkan renderer
-constexpr const char *DLL_PATH = VITA3K_SWITCH_SD_DIR "lsfg/Lossless.dll";
 #ifdef __SWITCH2__
 constexpr const char *CACHE_PATH = VITA3K_SWITCH_SD_DIR "cache/lsfg-drako3d";
 #else
@@ -59,12 +58,10 @@ void begin_session(bool prepare, bool start_on, float flow_scale, bool performan
     if (!prepare)
         return;
 
-    std::FILE *const file = std::fopen(DLL_PATH, "rb");
-    if (!file) {
-        LOG_WARN("LSFG: {} is missing", DLL_PATH);
+    if (!lsfg_file::is_installed()) {
+        LOG_WARN("LSFG: {} is missing", lsfg_file::SHARED_PATH);
         return;
     }
-    std::fclose(file);
     session_prepared = true;
     // Off unless the quick menu's button turned it on for this game
     session_enabled = start_on;
@@ -110,7 +107,7 @@ void *FrameGeneration::prepare(void *self) {
     switch_pin_to_app_cores("LSFG shader thread");
     svcSetThreadPriority(CUR_THREAD_HANDLE, 63);
     const private_heap::ThreadHeap heap;
-    generation.prepared = Deko3DLSFG::PrepareShaders(lsfg::session_config.performance, generation.cancel_preparation, lsfg::DLL_PATH, lsfg::CACHE_PATH);
+    generation.prepared = Deko3DLSFG::PrepareShaders(lsfg::session_config.performance, generation.cancel_preparation, lsfg_file::path(), lsfg::CACHE_PATH);
     generation.preparation_done.store(true, std::memory_order_release);
     return nullptr;
 }

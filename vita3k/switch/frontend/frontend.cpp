@@ -118,7 +118,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME,
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_DELETE_LOSSLESS = 107, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME,
     ACT_EXP_INSTALL = 200, ACT_EXP_INSTALL_ZRIF, ACT_EXP_OPEN_DIR, ACT_EXP_TOGGLE_SCAN, ACT_EXP_INSTALL_FOLDER, ACT_EXP_INSTALL_CURRENT_FOLDER, ACT_EXP_SMB_CONNECT, ACT_EXP_SMB_DISCONNECT, ACT_EXP_SMB_EDIT, ACT_EXP_SMB_DELETE, ACT_EXP_SMB_DELETE_CONFIRM, ACT_EXP_USB_EJECT };
 
 // The bar the button hints sit on.
@@ -462,6 +462,10 @@ private:
     // and its QR code whenever the Ko-fi card is pressed.
     void offer_support();
     void handle_support(uint32_t pressed, const Input &input);
+    // Lossless.dll (frame generation) in Vista's own folder: a notice, then it moves to
+    // config/lsfg, the folder homebrew shares it in. With one there already, asked once
+    // whether Vista's copy is deleted.
+    void offer_lossless();
     void draw_support();
     // Software Update (Settings' first page, fe_update.inc): a notice once for each
     // new Vista or Xenosphere build (offer_update), a count on the Settings icon and
@@ -1077,6 +1081,7 @@ private:
     // and the update while it downloads and installs (the screen goes on meanwhile).
     SoftwareUpdate m_update;
     bool m_update_offer = false;
+    enum class LosslessStep { check, told, done } m_lossless = LosslessStep::check;
     bool m_setup_shown = false; // setup ran in this start (it said what Xenosphere needs)
     struct UpdateJob {
         bool active = false;
@@ -1744,6 +1749,8 @@ void Frontend::update(float dt, const Input &raw_input) {
     }
     // The notices and the ask, once the home screen has settled after its start.
     const bool settled = m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END) && !m_moving.on;
+    if (m_lossless != LosslessStep::done && settled)
+        offer_lossless();
     if (m_update_offer && settled)
         offer_update();
     if (!m_support.checked && settled && !m_update_offer)
@@ -2469,6 +2476,39 @@ void Frontend::open_support() {
     m_support.stage_t = 1.f;
     if (m_host.sounds_enabled())
         m_mixer.play(Sound::select);
+}
+
+void Frontend::offer_lossless() {
+    if (m_lossless == LosslessStep::told) {
+        if (m_dialog.open)
+            return;
+        m_lossless = LosslessStep::done;
+        if (!m_host.share_lossless()) {
+            m_host.set_preference("lossless-notice", "failed"); // not at every start
+            show_dialog("Lossless.dll could not be moved. Vista still uses it where it is.");
+        }
+        return;
+    }
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_shop.open
+        || m_popover.open || m_icon_picker.open || m_support.open || m_mode != Mode::home)
+        return; // later, when the screen is free
+    m_lossless = LosslessStep::done;
+    const LosslessFile file = m_host.lossless_file();
+    const std::string notice = m_host.preference("lossless-notice");
+    if (file == LosslessFile::own && notice != "failed") {
+        m_lossless = LosslessStep::told; // it moves once the notice is closed
+        show_dialog("Vista will now move Lossless.dll to SD card \u203A config/lsfg, the shared folder for homebrew that uses frame generation.");
+    } else if (file == LosslessFile::both && notice != "kept") {
+        m_host.set_preference("lossless-notice", "kept");
+        m_menu.target.clear();
+        m_menu.name.clear();
+        ask("Delete the extra Lossless.dll?",
+            "SD card \u203A config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?",
+            "Delete", ACT_DELETE_LOSSLESS, true);
+    } else
+        return;
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::notice);
 }
 
 // Once, when the games played on Vista add up to five hours: whether it was
@@ -3689,6 +3729,10 @@ void Frontend::act(int action) {
     switch (action) {
     case ACT_KERNEL_PAGE:
         show_xenosphere_code();
+        break;
+    case ACT_DELETE_LOSSLESS:
+        if (!m_host.delete_own_lossless())
+            show_dialog("Lossless.dll could not be deleted.");
         break;
     case ACT_VIEW_UPDATE:
         open_update_page();

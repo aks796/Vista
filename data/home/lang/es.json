@@ -185,7 +185,7 @@
  "Frame gen: Off": "Gen. de fotogramas: Desactivada",
  "Frame gen: On": "Gen. de fotogramas: Activada",
  "Frame generation": "Generación de fotogramas",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "La generación de fotogramas necesita Lossless.dll de tu propia copia de Lossless Scaling. Ponlo en tarjeta SD › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "La generación de fotogramas necesita Lossless.dll de tu propia copia de Lossless Scaling. Ponlo en tarjeta SD › config/lsfg.",
  "Frame generation quality": "Calidad de la generación de fotogramas",
  "Free  ·  {} of game files": "Gratis  ·  {} de archivos del juego",
  "Free to play": "Gratis",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  ocultos por no tener versión: {}",
  "Renaming {}": "Cambiando el nombre de {}",
  "The HOME Menu shortcut kept its old name: ": "El acceso directo del menú HOME ha conservado su nombre anterior: ",
- "The name could not be saved.": "No se ha podido guardar el nombre."
+ "The name could not be saved.": "No se ha podido guardar el nombre.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "No se pudo mover Lossless.dll. Vista lo sigue usando donde está.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista moverá ahora Lossless.dll a tarjeta SD › config/lsfg, la carpeta compartida para el homebrew que usa generación de fotogramas.",
+ "Delete the extra Lossless.dll?": "¿Eliminar el Lossless.dll sobrante?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "Tarjeta SD › config/lsfg, la carpeta compartida para el homebrew que usa generación de fotogramas, ya tiene Lossless.dll. ¿Eliminar la copia de switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "No se pudo eliminar Lossless.dll."
 }

@@ -185,7 +185,7 @@
  "Frame gen: Off": "Generowanie klatek: Wył.",
  "Frame gen: On": "Generowanie klatek: Wł.",
  "Frame generation": "Generowanie klatek",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Generowanie klatek wymaga pliku Lossless.dll z własnej kopii Lossless Scaling. Umieść go w karta SD › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Generowanie klatek wymaga pliku Lossless.dll z własnej kopii Lossless Scaling. Umieść go w karta SD › config/lsfg.",
  "Frame generation quality": "Jakość generowania klatek",
  "Free  ·  {} of game files": "Za darmo  ·  {} plików gry",
  "Free to play": "Graj za darmo",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  ukryte bez wydania: {}",
  "Renaming {}": "Zmiana nazwy: {}",
  "The HOME Menu shortcut kept its old name: ": "Skrót w menu HOME zachował starą nazwę: ",
- "The name could not be saved.": "Nie udało się zapisać nazwy."
+ "The name could not be saved.": "Nie udało się zapisać nazwy.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Nie udało się przenieść Lossless.dll. Vista nadal używa go w obecnym miejscu.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Vista przeniesie teraz Lossless.dll do karta SD › config/lsfg, wspólnego folderu dla homebrew korzystającego z generowania klatek.",
+ "Delete the extra Lossless.dll?": "Usunąć zbędny Lossless.dll?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "W karta SD › config/lsfg, wspólnym folderze dla homebrew korzystającego z generowania klatek, jest już Lossless.dll. Usunąć kopię z switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Nie udało się usunąć Lossless.dll."
 }

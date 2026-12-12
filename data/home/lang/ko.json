@@ -185,7 +185,7 @@
  "Frame gen: Off": "프레임 생성: 끔",
  "Frame gen: On": "프레임 생성: 켬",
  "Frame generation": "프레임 생성",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "프레임 생성에는 보유한 Lossless Scaling의 Lossless.dll이 필요합니다. SD 카드 › switch/vista/lsfg에 넣으세요.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "프레임 생성에는 보유한 Lossless Scaling의 Lossless.dll이 필요합니다. SD 카드 › config/lsfg에 넣으세요.",
  "Frame generation quality": "프레임 생성 품질",
  "Free  ·  {} of game files": "무료  ·  게임 파일 {}",
  "Free to play": "무료로 플레이",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  릴리스가 없는 {}개는 숨겨짐",
  "Renaming {}": "{}의 이름을 변경하는 중",
  "The HOME Menu shortcut kept its old name: ": "HOME 메뉴 바로 가기는 이전 이름 그대로입니다: ",
- "The name could not be saved.": "이름을 저장할 수 없습니다."
+ "The name could not be saved.": "이름을 저장할 수 없습니다.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Lossless.dll을 이동할 수 없습니다. Vista는 현재 위치의 파일을 계속 사용합니다.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "이제 Lossless.dll을 프레임 생성을 사용하는 홈브루의 공유 폴더인 SD 카드 › config/lsfg로 이동합니다.",
+ "Delete the extra Lossless.dll?": "남는 Lossless.dll을 삭제할까요?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "프레임 생성을 사용하는 홈브루의 공유 폴더인 SD 카드 › config/lsfg에 이미 Lossless.dll이 있습니다. switch/vista/lsfg에 있는 파일을 삭제할까요?",
+ "Lossless.dll could not be deleted.": "Lossless.dll을 삭제할 수 없습니다."
 }

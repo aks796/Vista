@@ -257,6 +257,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
     code(std::string, "switch-offers-seen", "", switch_offers_seen)                                  \
     code(std::string, "switch-support-asked", "", switch_support_asked)                              \
+    code(std::string, "switch-lossless-notice", "", switch_lossless_notice)                          \
     code(std::string, "switch-update-seen", "", switch_update_seen)                                  \
     code(std::string, "switch-xenosphere-seen", "", switch_xenosphere_seen)                          \
     code(bool, "switch-home-music", true, switch_home_music)                                         \

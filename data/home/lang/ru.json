@@ -185,7 +185,7 @@
  "Frame gen: Off": "Генерация кадров: Выкл.",
  "Frame gen: On": "Генерация кадров: Вкл.",
  "Frame generation": "Генерация кадров",
- "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › switch/vista/lsfg.": "Для генерации кадров нужен файл Lossless.dll из вашей копии Lossless Scaling. Поместите его в SD-карта › switch/vista/lsfg.",
+ "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card › config/lsfg.": "Для генерации кадров нужен файл Lossless.dll из вашей копии Lossless Scaling. Поместите его в SD-карта › config/lsfg.",
  "Frame generation quality": "Качество генерации кадров",
  "Free  ·  {} of game files": "Бесплатно  ·  {} файлов игры",
  "Free to play": "Бесплатно",
@@ -692,5 +692,10 @@
  "·  {} with no release yet are hidden": "·  скрыто без выпуска: {}",
  "Renaming {}": "Переименование «{}»",
  "The HOME Menu shortcut kept its old name: ": "У ярлыка в меню HOME осталось прежнее название: ",
- "The name could not be saved.": "Не удалось сохранить название."
+ "The name could not be saved.": "Не удалось сохранить название.",
+ "Lossless.dll could not be moved. Vista still uses it where it is.": "Не удалось переместить Lossless.dll. Vista по-прежнему использует его на старом месте.",
+ "Vista will now move Lossless.dll to SD card › config/lsfg, the shared folder for homebrew that uses frame generation.": "Сейчас Vista переместит Lossless.dll в общую папку для homebrew с генерацией кадров: SD-карта › config/lsfg.",
+ "Delete the extra Lossless.dll?": "Удалить лишний Lossless.dll?",
+ "SD card › config/lsfg, the shared folder for homebrew that uses frame generation, already has Lossless.dll. Delete the copy in switch/vista/lsfg?": "В общей папке для homebrew с генерацией кадров (SD-карта › config/lsfg) уже есть Lossless.dll. Удалить копию из switch/vista/lsfg?",
+ "Lossless.dll could not be deleted.": "Не удалось удалить Lossless.dll."
 }
