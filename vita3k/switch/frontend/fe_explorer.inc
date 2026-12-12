@@ -244,8 +244,7 @@ float Frontend::explorer_list_max() const {
 }
 
 float Frontend::explorer_side_max() const {
-    const float view_h = EXP_CARD.h - 24.f;
-    return std::max(0.f, static_cast<float>(m_explorer.sidebar.size()) * (EXP_SIDE_ROW_H + 6.f) + 64.f - view_h);
+    return std::max(0.f, m_explorer.side_h - EXP_CARD.h);
 }
 
 float Frontend::explorer_scan_max() const {
@@ -361,6 +360,20 @@ void Frontend::update_explorer(float dt) {
 
     // Smooth auto-scroll toward focused row.
     if (m_explorer.sub == ExplorerSub::browse) {
+        // The sidebar follows its focused row once there are more sources than fit.
+        float side = m_explorer.side_scroll;
+        for (const auto &[idx, rect] : m_explorer.side_hits) {
+            if (idx != m_explorer.side_focus)
+                continue;
+            const float top = EXP_CARD.y + 18.f, bottom = EXP_CARD.y + EXP_CARD.h - 18.f;
+            if (rect.y < top)
+                side -= top - rect.y;
+            else if (rect.y + rect.h > bottom)
+                side += rect.y + rect.h - bottom;
+        }
+        side = m_explorer.side_focus == 0 ? 0.f : std::clamp(side, 0.f, explorer_side_max());
+        m_explorer.side_scroll = approach(m_explorer.side_scroll, side, 18.f, dt);
+
         if (!m_explorer_list_fling.busy()) {
             const float view_h = EXP_CARD.h - EXP_HEADER_H - 16.f;
             const float row_y = m_explorer.list_focus * EXP_ROW_H;
@@ -842,7 +855,7 @@ void Frontend::draw_explorer() {
     const std::string active_dev = explorer_device_prefix(m_explorer.current_path);
     const Rect side_clip{ card.x + 6.f, card.y + 10.f, EXP_SIDE_W - 12.f, card.h - 20.f };
     m_gfx.set_clip(&side_clip);
-    float sy = card.y + 18.f;
+    float sy = card.y + 18.f - m_explorer.side_scroll;
     bool drew_storage_hdr = false, drew_smb_hdr = false;
     for (int i = 0; i < static_cast<int>(m_explorer.sidebar.size()); ++i) {
         const ExplorerSidebar &item = m_explorer.sidebar[i];
@@ -862,6 +875,7 @@ void Frontend::draw_explorer() {
             sy += 24.f;
         }
         if (item.kind == ExplorerSidebar::scan_list) {
+            m_explorer.side_h = sy + m_explorer.side_scroll + 72.f - card.y;
             sy = std::max(sy + 10.f, card.y + card.h - 62.f);
             m_gfx.rect({ card.x + 18.f, sy - 8.f, EXP_SIDE_W - 36.f, 1.f }, SEPARATOR, SEPARATOR);
         }

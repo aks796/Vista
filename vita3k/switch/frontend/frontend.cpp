@@ -635,6 +635,7 @@ private:
         int pane = 1; // 0 sidebar, 1 file list
         int side_focus = 0;
         float side_scroll = 0.f;
+        float side_h = 0.f; // all its rows, as last drawn
         int list_focus = 0;
         float list_scroll = 0.f;
         int smb_focus = 1;
