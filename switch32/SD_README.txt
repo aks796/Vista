@@ -54,6 +54,9 @@ switch/vista/install/
       - the shader compiler: the PIB Configuration Tool's .vpk, as its GitHub
                      release has it (2 MB): Vista takes the compiler out of it
 
+    Games can also be installed from a USB drive, a network share (SMB) or any
+    folder: Library > File Explorer.
+
 switch/vista/wallpapers/
     Your own pictures (.png or .jpg, 1280x720 looks best) for the home
     screen: Settings > Theme > Wallpaper. Screenshots you take on the Switch
@@ -76,6 +79,11 @@ switch/vista/icons/
 switch/vista/forwarders/
     The HOME menu shortcuts' settings (Add to HOME Menu in a game's options).
     Delete a shortcut from the HOME menu itself.
+
+config/lsfg/Lossless.dll
+    For frame generation, from your own copy of Lossless Scaling. Other
+    homebrew with frame generation uses the same folder. (Before RC11 it went
+    in switch/vista/lsfg: Vista moves it here at its first start.)
 
 switch/vista/vita/
     The Vita's own drives: ux0: is vita/ux0, ur0: is vita/ur0.
