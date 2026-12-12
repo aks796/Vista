@@ -2923,6 +2923,53 @@ private:
         }
     }
 
+    // A connection that drops (the console slept, the server restarted) is made
+    // again by itself: at once, then a few more times as the Wi-Fi comes back.
+    void keep_smb_connected() {
+        using clock = std::chrono::steady_clock;
+        const auto now = clock::now();
+        const bool ping = now >= m_smb_next_ping;
+        for (const std::string &id : switch_storage::lost_smb_shares(ping))
+            m_smb_retries.try_emplace(id);
+        if (ping)
+            m_smb_next_ping = clock::now() + std::chrono::seconds(30);
+
+        for (auto it = m_smb_retries.begin(); it != m_smb_retries.end();) {
+            auto &[id, retry] = *it;
+            if (clock::now() < retry.next) {
+                ++it;
+                continue;
+            }
+            // Connected, disconnected or deleted by the user in the meantime.
+            const switch_storage::Config cfg = switch_storage::get_config();
+            const auto share = std::find_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
+                [&id = id](const switch_storage::SmbShare &s) { return s.id == id; });
+            if (share == cfg.smb_shares.end() || switch_storage::smb_state(id) != switch_storage::SmbState::Failed) {
+                it = m_smb_retries.erase(it);
+                continue;
+            }
+            {
+                std::lock_guard lock(m_smb_mutex);
+                if (m_smb_stop || !m_smb_tasks.empty())
+                    return;
+                m_smb_cancel.store(false, std::memory_order_release);
+            }
+            std::string err;
+            const bool ok = switch_storage::mount_smb(*share, &err, &m_smb_cancel);
+            LOG_INFO("Storage: SMB '{}' lost its connection; connecting again -> {} ({})", switch_storage::smb_display_name(*share), ok ? "OK" : "FAIL", err);
+            if (ok || retry.tries == 0)
+                m_rescan_needed.store(true, std::memory_order_release);
+            m_gen.fetch_add(1, std::memory_order_release);
+            static constexpr int DELAYS[] = { 5, 10, 20, 40, 60 };
+            if (ok || retry.tries >= static_cast<int>(std::size(DELAYS))) {
+                it = m_smb_retries.erase(it);
+                continue;
+            }
+            retry.next = clock::now() + std::chrono::seconds(DELAYS[retry.tries++]);
+            ++it;
+        }
+    }
+
     void smb_loop() {
         switch_use_background_storage();
         // Auto-mount configured SMB shares asynchronously at startup without
@@ -2952,7 +2999,11 @@ private:
             SmbTask task;
             {
                 std::unique_lock lock(m_smb_mutex);
-                m_smb_cv.wait(lock, [this] { return m_smb_stop || !m_smb_tasks.empty(); });
+                if (!m_smb_cv.wait_for(lock, std::chrono::seconds(2), [this] { return m_smb_stop || !m_smb_tasks.empty(); })) {
+                    lock.unlock();
+                    keep_smb_connected();
+                    continue;
+                }
                 if (m_smb_stop)
                     return;
                 task = std::move(m_smb_tasks.front());
@@ -3036,6 +3087,12 @@ private:
     bool m_smb_stop = false;
     std::atomic_bool m_smb_cancel{ false };
     std::vector<SmbTask> m_smb_tasks;
+    struct SmbRetry {
+        int tries = 0;
+        std::chrono::steady_clock::time_point next{};
+    };
+    std::map<std::string, SmbRetry> m_smb_retries; // the worker's own
+    std::chrono::steady_clock::time_point m_smb_next_ping{};
     bool m_test_done = false;
     bool m_test_ok = false;
     std::string m_test_msg;

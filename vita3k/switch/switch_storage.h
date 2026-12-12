@@ -41,6 +41,7 @@ struct SmbShare {
     std::string path;
     std::string user;
     std::string password;
+    std::string password_sealed; // as read, when another console saved it and it can't be opened here
     std::string domain;
     bool auto_mount = true;
 };
@@ -112,6 +113,10 @@ bool mount_smb(const SmbShare &share, std::string *error = nullptr, const std::a
 bool unmount_smb(const std::string &id, std::string *error = nullptr);
 bool is_smb_mounted(const std::string &id);
 SmbState smb_state(const std::string &id, std::string *last_error = nullptr);
+// Shares whose connection has dropped (they stay listed as Failed until mounted
+// again). With ping, idle ones are asked first. Also closes the connections of
+// unmounted shares, which can wait on the network: not for the UI thread.
+std::vector<std::string> lost_smb_shares(bool ping);
 
 // Persistent configuration (sdmc:/switch/vista/storage.ini).
 Config get_config();

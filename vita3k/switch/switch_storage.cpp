@@ -29,6 +29,9 @@
 #include <smb2/libsmb2.h>
 // clang-format on
 
+#include <openssl/evp.h>
+#include <openssl/sha.h>
+
 #include <sys/iosupport.h>
 #include <sys/poll.h>
 #include <sys/stat.h>
@@ -111,12 +114,16 @@ struct SmbDir {
     char path[PATH_MAX]{};
 };
 
+// libsmb2 keeps its contexts in one unguarded list.
+std::mutex s_smb_context_mutex;
+
 struct SmbMount {
     SmbShare config;
     SmbDevice *device = nullptr;
     smb2_context *context = nullptr;
     bool connected = false;
     std::atomic_bool retired{ false };
+    std::atomic_bool lost{ false }; // the connection dropped: nothing more is sent on it
     std::atomic<SmbState> state{ SmbState::Disconnected };
     std::string last_error;
     std::mutex io_mutex;
@@ -126,8 +133,9 @@ struct SmbMount {
     ~SmbMount() {
         if (!context)
             return;
-        if (connected)
+        if (connected && !lost.load(std::memory_order_acquire))
             smb2_disconnect_share(context);
+        std::lock_guard lock(s_smb_context_mutex);
         smb2_destroy_context(context);
     }
 };
@@ -151,6 +159,7 @@ struct SmbStatusRecord {
 std::mutex s_mount_mutex;
 std::vector<std::shared_ptr<SmbMount>> s_smb_mounts;
 std::vector<std::unique_ptr<SmbDevice>> s_smb_devices;
+std::vector<std::shared_ptr<SmbMount>> s_smb_closing; // unmounted, their connection still to close
 std::unordered_map<std::string, SmbStatusRecord> s_smb_status;
 bool s_usb_initialized = false;
 bool s_shutdown_in_progress = false;
@@ -186,16 +195,40 @@ void succeed(_reent *r) {
     set_errno(r, 0);
 }
 
-int smb_last_errno(smb2_context *ctx, int fallback = EIO) {
-    if (!ctx)
-        return fallback;
-    const uint32_t nt = static_cast<uint32_t>(smb2_get_nterror(ctx));
+// With the I/O mutex held: whether a request can be sent. Clears the last server
+// status, so that smb_error() sees this request's only.
+bool smb_begin(SmbMount &mount) {
+    if (mount.lost.load(std::memory_order_acquire))
+        return false;
+    smb2_set_error(mount.context, "");
+    return true;
+}
+
+void mark_smb_lost(SmbMount &mount) {
+    mount.lost.store(true, std::memory_order_release);
+    mount.state.store(SmbState::Failed, std::memory_order_release);
+}
+
+// With the I/O mutex held: the errno of a request that failed (res < 0, or no
+// handle: res = 0), noting when it failed because the connection dropped.
+int smb_error(SmbMount &mount, int res, int fallback = EIO) {
+    const uint32_t nt = static_cast<uint32_t>(smb2_get_nterror(mount.context));
+    int err = res < 0 ? -res : fallback;
     if (nt != 0) {
         const int mapped = nterror_to_errno(nt);
         if (mapped > 0)
-            return mapped;
+            err = mapped;
     }
-    return fallback;
+    bool lost = err == ETIMEDOUT || err == ENETRESET || err == EPIPE || nt == SMB2_STATUS_USER_SESSION_DELETED;
+    // No answer from the server: libsmb2 gives -1 or no handle when the socket
+    // fails. An echo tells that from a problem of its own.
+    if (!lost && nt == 0 && (res == -1 || res == 0))
+        lost = smb2_echo(mount.context) < 0;
+    if (lost) {
+        mark_smb_lost(mount);
+        return ENOTCONN;
+    }
+    return err;
 }
 
 bool ascii_iequals(const std::string &a, const std::string &b) {
@@ -473,9 +506,11 @@ int smb_open_cb(_reent *r, void *state, const char *source, int flags, int) {
         return fail(r, path_err);
 
     std::lock_guard lock(mount->io_mutex);
+    if (!smb_begin(*mount))
+        return fail(r, ENOTCONN);
     file->handle = smb2_open(mount->context, path, O_RDONLY);
     if (!file->handle)
-        return fail(r, smb_last_errno(mount->context, ENOENT));
+        return fail(r, smb_error(*mount, 0, ENOENT));
 
     if (!pin_mount(file, mount)) {
         smb2_close(mount->context, file->handle);
@@ -496,7 +531,18 @@ int smb_close_cb(_reent *r, void *state) {
     {
         std::lock_guard lock(mount->io_mutex);
         release_read_ahead(file);
-        res = smb2_close(mount->context, file->handle);
+        // On a lost connection the handle goes with the context.
+        if (smb_begin(*mount)) {
+            res = smb2_close(mount->context, file->handle);
+            if (res == -1 && smb2_get_nterror(mount->context) == 0) {
+                // The socket failed. smb2_close has freed what its queued request
+                // points at, so the context isn't used again, not even for an echo.
+                mark_smb_lost(*mount);
+                res = -ENOTCONN;
+            } else if (res < 0) {
+                res = -smb_error(*mount, res);
+            }
+        }
         release_mount(file);
     }
     if (res < 0)
@@ -561,7 +607,12 @@ ssize_t smb_read_cb(_reent *r, void *state, char *out, size_t len) {
         }
 
         uint8_t *dst = use_ra ? file->read_ahead : reinterpret_cast<uint8_t *>(out + total);
-        const int res = smb2_read(mount->context, file->handle, dst, amount);
+        int res = -ENOTCONN;
+        if (smb_begin(*mount)) {
+            res = smb2_read(mount->context, file->handle, dst, amount);
+            if (res < 0)
+                res = -smb_error(*mount, res);
+        }
         if (res < 0) {
             if (total == 0)
                 return fail(r, -res);
@@ -628,9 +679,13 @@ off_t smb_seek_cb(_reent *r, void *state, off_t disp, int origin) {
         base = file->position;
     } else if (origin == SEEK_END) {
         smb2_stat_64 info{};
+        if (!smb_begin(*mount)) {
+            fail(r, ENOTCONN);
+            return static_cast<off_t>(-1);
+        }
         const int res = smb2_fstat(mount->context, file->handle, &info);
         if (res < 0) {
-            fail(r, -res);
+            fail(r, smb_error(*mount, res));
             return static_cast<off_t>(-1);
         }
         if (info.smb2_size > MAX_FILE_POSITION) {
@@ -693,9 +748,11 @@ int smb_fstat_cb(_reent *r, void *state, struct stat *out) {
 
     std::lock_guard lock(mount->io_mutex);
     smb2_stat_64 info{};
+    if (!smb_begin(*mount))
+        return fail(r, ENOTCONN);
     const int res = smb2_fstat(mount->context, file->handle, &info);
     if (res < 0)
-        return fail(r, -res);
+        return fail(r, smb_error(*mount, res));
     const int err = fill_stat(out, info);
     if (err != 0)
         return fail(r, err);
@@ -746,9 +803,11 @@ int smb_stat_cb(_reent *r, const char *source, struct stat *out) {
     }
 
     smb2_stat_64 info{};
+    if (!smb_begin(*mount))
+        return fail(r, ENOTCONN);
     const int res = smb2_stat(mount->context, path, &info);
     if (res < 0)
-        return fail(r, -res);
+        return fail(r, smb_error(*mount, res));
     const int err = fill_stat(out, info);
     if (err != 0)
         return fail(r, err);
@@ -800,9 +859,13 @@ DIR_ITER *smb_diropen_cb(_reent *r, DIR_ITER *state, const char *source) {
     if (cached != mount->dir_cache.end())
         mount->dir_cache.erase(cached);
 
+    if (!smb_begin(*mount)) {
+        fail(r, ENOTCONN);
+        return nullptr;
+    }
     dir->handle = smb2_opendir(mount->context, path);
     if (!dir->handle) {
-        fail(r, smb_last_errno(mount->context, ENOENT));
+        fail(r, smb_error(*mount, 0, ENOENT));
         return nullptr;
     }
     dir->entries = new (std::nothrow) std::vector<CachedEntry>();
@@ -929,9 +992,11 @@ int smb_statvfs_cb(_reent *r, const char *source, struct statvfs *out) {
 
     std::lock_guard lock(mount->io_mutex);
     struct smb2_statvfs info{};
+    if (!smb_begin(*mount))
+        return fail(r, ENOTCONN);
     const int res = smb2_statvfs(mount->context, path, &info);
     if (res < 0)
-        return fail(r, -res);
+        return fail(r, smb_error(*mount, res));
     std::memset(out, 0, sizeof(*out));
     if (!checked_assign(out->f_bsize, info.f_bsize)
         || !checked_assign(out->f_frsize, info.f_frsize)
@@ -1085,10 +1150,87 @@ void smb_connect_cb(smb2_context *, int status, void *, void *private_data) {
     res->complete = true;
 }
 
+// --- Saved SMB passwords ---
+// Sealed (AES-256-GCM) with a key made from this console's own ID, so a copy of
+// storage.ini that leaves the console doesn't give the password away. Anything
+// running on the console can still open it.
+
+bool console_key(std::array<uint8_t, 32> &key) {
+    static const uint64_t device_id = [] {
+        u64 id = 0;
+        if (R_FAILED(splInitialize()))
+            return uint64_t{ 0 };
+        const Result rc = splGetConfig(SplConfigItem_DeviceId, &id);
+        splExit();
+        return R_SUCCEEDED(rc) ? static_cast<uint64_t>(id) : uint64_t{ 0 };
+    }();
+    if (device_id == 0)
+        return false;
+    char text[64];
+    const int n = std::snprintf(text, sizeof(text), "vista storage password %016llx", static_cast<unsigned long long>(device_id));
+    return SHA256(reinterpret_cast<const unsigned char *>(text), static_cast<size_t>(n), key.data()) != nullptr;
+}
+
+constexpr size_t SEAL_IV = 12, SEAL_TAG = 16;
+
+// IV, tag and text in hex, or empty when it can't be sealed.
+std::string seal_password(const std::string &text) {
+    std::array<uint8_t, 32> key{};
+    if (text.empty() || !console_key(key))
+        return {};
+    std::vector<uint8_t> out(SEAL_IV + SEAL_TAG + text.size());
+    randomGet(out.data(), SEAL_IV);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int n = 0;
+    const bool ok = ctx && EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, key.data(), out.data()) == 1
+        && EVP_EncryptUpdate(ctx, out.data() + SEAL_IV + SEAL_TAG, &n, reinterpret_cast<const uint8_t *>(text.data()), static_cast<int>(text.size())) == 1
+        && EVP_EncryptFinal_ex(ctx, out.data() + SEAL_IV + SEAL_TAG + n, &n) == 1
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, SEAL_TAG, out.data() + SEAL_IV) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok)
+        return {};
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(out.size() * 2);
+    for (const uint8_t b : out) {
+        hex.push_back(digits[b >> 4]);
+        hex.push_back(digits[b & 15]);
+    }
+    return hex;
+}
+
+bool open_password(const std::string &hex, std::string &text) {
+    const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    std::array<uint8_t, 32> key{};
+    if (hex.size() % 2 != 0 || hex.size() <= (SEAL_IV + SEAL_TAG) * 2 || !console_key(key))
+        return false;
+    std::vector<uint8_t> in(hex.size() / 2);
+    for (size_t i = 0; i < in.size(); ++i) {
+        const int hi = digit(hex[i * 2]), lo = digit(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        in[i] = static_cast<uint8_t>(hi << 4 | lo);
+    }
+    const size_t size = in.size() - SEAL_IV - SEAL_TAG;
+    std::vector<uint8_t> out(size);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int n = 0;
+    const bool ok = ctx && EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, key.data(), in.data()) == 1
+        && EVP_DecryptUpdate(ctx, out.data(), &n, in.data() + SEAL_IV + SEAL_TAG, static_cast<int>(size)) == 1
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, SEAL_TAG, in.data() + SEAL_IV) == 1
+        && EVP_DecryptFinal_ex(ctx, out.data() + n, &n) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (ok)
+        text.assign(out.begin(), out.end());
+    return ok;
+}
+
 // --- Persistent INI config (sdmc:/switch/vista/storage.ini) ---
 
-Config parse_config_file() {
+// plain_password: one is there as text, typed in by hand or saved by an older Vista.
+Config parse_config_file(bool &plain_password) {
     Config cfg;
+    plain_password = false;
     FILE *f = std::fopen(STORAGE_CONFIG_PATH, "rb");
     if (!f) // written, but not renamed before the power went
         f = std::fopen(STORAGE_CONFIG_TMP, "rb");
@@ -1171,8 +1313,21 @@ Config parse_config_file() {
                 cur_smb.path = clean_rel_path(val);
             else if (key == "user")
                 cur_smb.user = val;
-            else if (key == "password")
-                cur_smb.password = val;
+            else if (key == "password") {
+                if (!val.empty()) {
+                    cur_smb.password = val;
+                    plain_password = true;
+                }
+            } else if (key == "password_sealed") {
+                const std::string sealed = trim_copy(val);
+                std::string text;
+                if (open_password(sealed, text)) {
+                    if (cur_smb.password.empty())
+                        cur_smb.password = std::move(text);
+                } else {
+                    cur_smb.password_sealed = sealed;
+                }
+            }
             else if (key == "domain")
                 cur_smb.domain = trim_copy(val);
             else if (key == "auto_mount")
@@ -1214,7 +1369,12 @@ bool write_config_file(const Config &cfg) {
         std::fprintf(f, "share=%s\n", sanitize_ini_value(s.share).c_str());
         std::fprintf(f, "path=%s\n", sanitize_ini_value(clean_rel_path(s.path)).c_str());
         std::fprintf(f, "user=%s\n", sanitize_ini_value(s.user).c_str());
-        std::fprintf(f, "password=%s\n", sanitize_ini_value(s.password).c_str());
+        const std::string password = sanitize_ini_value(s.password);
+        const std::string sealed = password.empty() ? s.password_sealed : seal_password(password);
+        if (sealed.empty())
+            std::fprintf(f, "password=%s\n", password.c_str());
+        else
+            std::fprintf(f, "password_sealed=%s\n", sealed.c_str());
         std::fprintf(f, "domain=%s\n", sanitize_ini_value(s.domain).c_str());
         std::fprintf(f, "auto_mount=%d\n", s.auto_mount ? 1 : 0);
     }
@@ -1237,10 +1397,23 @@ bool write_config_file(const Config &cfg) {
     return std::rename(STORAGE_CONFIG_TMP, STORAGE_CONFIG_PATH) == 0;
 }
 
+// Says goodbye to the servers of unmounted shares and frees their connections.
+void close_unmounted_smb() {
+    std::vector<std::shared_ptr<SmbMount>> closing;
+    {
+        std::lock_guard lock(s_mount_mutex);
+        closing.swap(s_smb_closing);
+    }
+}
+
 void ensure_config_loaded_locked() {
     if (!s_config_loaded) {
-        s_config = parse_config_file();
+        bool plain_password = false;
+        s_config = parse_config_file(plain_password);
         s_config_loaded = true;
+        std::array<uint8_t, 32> key{};
+        if (plain_password && console_key(key))
+            write_config_file(s_config);
     }
 }
 
@@ -1347,6 +1520,7 @@ void shutdown() {
         std::lock_guard io_lock(mount->io_mutex);
     }
     removed.clear();
+    close_unmounted_smb();
     {
         std::lock_guard lock(s_mount_mutex);
         s_shutdown_in_progress = false;
@@ -1536,6 +1710,10 @@ bool mount_smb(const SmbShare &share, std::string *error, const std::atomic_bool
         return false;
     }
 
+    // A share whose connection dropped is mounted afresh.
+    if (smb_state(share.id) == SmbState::Failed && !unmount_smb(share.id, error))
+        return false;
+
     {
         std::lock_guard lock(s_mount_mutex);
         if (s_shutdown_in_progress) {
@@ -1556,7 +1734,10 @@ bool mount_smb(const SmbShare &share, std::string *error, const std::atomic_bool
     SmbConnectResult conn;
     auto mount = std::make_shared<SmbMount>();
     mount->config = share;
-    mount->context = smb2_init_context();
+    {
+        std::lock_guard lock(s_smb_context_mutex);
+        mount->context = smb2_init_context();
+    }
     if (!mount->context) {
         if (error)
             *error = "Could not create SMB client context.";
@@ -1710,15 +1891,37 @@ bool unmount_smb(const std::string &id, std::string *error) {
         released->state.store(SmbState::Disconnected, std::memory_order_release);
         s_smb_status[id] = { SmbState::Disconnected, {} };
         s_smb_mounts.erase(it);
+        // Closing the connection waits on the network: lost_smb_shares() does it.
+        s_smb_closing.push_back(std::move(released));
     }
-    std::lock_guard io_lock(released->io_mutex);
     return true;
+}
+
+std::vector<std::string> lost_smb_shares(bool ping) {
+    close_unmounted_smb();
+    std::vector<std::shared_ptr<SmbMount>> mounts;
+    {
+        std::lock_guard lock(s_mount_mutex);
+        mounts = s_smb_mounts;
+    }
+    std::vector<std::string> lost;
+    for (const std::shared_ptr<SmbMount> &mount : mounts) {
+        if (ping && !mount->lost.load(std::memory_order_acquire)) {
+            // One that is being read from finds out by itself.
+            std::unique_lock io_lock(mount->io_mutex, std::try_to_lock);
+            if (io_lock.owns_lock() && smb_begin(*mount) && smb2_echo(mount->context) < 0)
+                mark_smb_lost(*mount);
+        }
+        if (mount->lost.load(std::memory_order_acquire) && !mount->retired.load(std::memory_order_acquire))
+            lost.push_back(mount->config.id);
+    }
+    return lost;
 }
 
 bool is_smb_mounted(const std::string &id) {
     std::lock_guard lock(s_mount_mutex);
     return std::any_of(s_smb_mounts.begin(), s_smb_mounts.end(),
-        [&](const std::shared_ptr<SmbMount> &m) { return m->config.id == id; });
+        [&](const std::shared_ptr<SmbMount> &m) { return m->config.id == id && !m->lost.load(std::memory_order_acquire); });
 }
 
 SmbState smb_state(const std::string &id, std::string *last_error) {
@@ -1726,9 +1929,10 @@ SmbState smb_state(const std::string &id, std::string *last_error) {
     const auto it = std::find_if(s_smb_mounts.begin(), s_smb_mounts.end(),
         [&](const std::shared_ptr<SmbMount> &m) { return m->config.id == id; });
     if (it != s_smb_mounts.end()) {
+        const SmbState state = (*it)->state.load(std::memory_order_acquire);
         if (last_error)
-            last_error->clear();
-        return (*it)->state.load(std::memory_order_acquire);
+            *last_error = state == SmbState::Failed ? "The connection was lost." : "";
+        return state;
     }
     const auto st = s_smb_status.find(id);
     if (st == s_smb_status.end()) {

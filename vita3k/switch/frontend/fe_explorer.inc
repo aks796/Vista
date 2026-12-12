@@ -131,6 +131,8 @@ void Frontend::explorer_refresh_state() {
         if (!still_valid) {
             explorer_toast(std::string(m_lang("Storage source disconnected.")));
             explorer_navigate("sdmc:/");
+        } else if (!m_explorer.listing.error.empty()) {
+            explorer_navigate(m_explorer.current_path); // its share may be connected again
         }
     }
 
