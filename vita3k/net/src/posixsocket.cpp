@@ -813,36 +813,42 @@ int PosixSocket::send_packet(const void *msg, unsigned int len, int flags, const
         return translate_return_value(res);
     }
 
+    // A blocking stream send returns once everything is sent, but the host call
+    // below doesn't block: it takes what fits in the socket's buffer.
+    const bool is_stream = (sce_type == SCE_NET_SOCK_STREAM) || (sce_type == SCE_NET_SOCK_STREAM_P2P);
     const int timeout_us = sockopt_so_sndtimeo_us.load(std::memory_order_acquire);
     const bool has_timeout = timeout_us > 0;
     const auto deadline = has_timeout
         ? (std::chrono::steady_clock::now() + std::chrono::microseconds(timeout_us))
         : std::chrono::steady_clock::time_point{};
 
+    unsigned int total_sent = 0;
     for (;;) {
         int remaining_us = 0;
         if (has_timeout) {
             const auto rem = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
             if (rem <= 0)
-                return SCE_NET_ERROR_EWOULDBLOCK;
+                return total_sent > 0 ? static_cast<int>(total_sent) : SCE_NET_ERROR_EWOULDBLOCK;
             remaining_us = static_cast<int>(rem);
         }
 
         const int ready = wait_ready(false, remaining_us, SCE_NET_SOCKET_ABORT_FLAG_SND_PRESERVATION);
         if (ready <= 0)
-            return ready;
+            return total_sent > 0 ? static_cast<int>(total_sent) : ready;
 
         int call_flags = posix_flags;
 #ifndef _WIN32
         call_flags |= MSG_DONTWAIT;
 #endif
+        const char *src = reinterpret_cast<const char *>(msg) + total_sent;
+        const unsigned int rem_len = len - total_sent;
         int res = 0;
         if (to == nullptr) {
-            res = send(sock, reinterpret_cast<const char *>(msg), len, call_flags);
+            res = send(sock, src, rem_len, call_flags);
         } else {
             sockaddr addr{};
             convertSceSockaddrToPosix(to, &addr);
-            res = sendto(sock, reinterpret_cast<const char *>(msg), len, call_flags, &addr, tolen);
+            res = sendto(sock, src, rem_len, call_flags, &addr, tolen);
         }
 
         if (res < 0) {
@@ -861,9 +867,12 @@ int PosixSocket::send_packet(const void *msg, unsigned int len, int flags, const
                 return SCE_NET_ERROR_EINTR;
             if (would_block || intr)
                 continue;
-            return translate_return_value(res);
+            return total_sent > 0 ? static_cast<int>(total_sent) : translate_return_value(res);
         }
 
-        return res;
+        total_sent += static_cast<unsigned int>(res);
+        if (is_stream && res > 0 && total_sent < len)
+            continue;
+        return static_cast<int>(total_sent);
     }
 }
