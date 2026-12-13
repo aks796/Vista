@@ -1604,7 +1604,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     }
     if (!input.touching) {
         if (m_touch_was)
-            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling, &m_history_fling, &m_explorer_list_fling })
+            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling, &m_history_fling, &m_explorer_list_fling, &m_patches_fling })
                 if (fling->held())
                     fling->release();
         return;
@@ -1676,8 +1676,6 @@ void Frontend::keep_focus_in_lists() {
                     break;
                 }
     }
-    if (!m_settings.open)
-        return;
     const auto visible = [](float scroll, float view_h, float row_h, int count, int row) {
         if (count <= 0)
             return row;
@@ -1685,6 +1683,12 @@ void Frontend::keep_focus_in_lists() {
         const int last = std::clamp(static_cast<int>((scroll + view_h) / row_h) - 1, first, count - 1);
         return std::clamp(row, first, last);
     };
+    if (m_patches.open && m_patches_fling.busy() && m_patches.app >= 0 && m_patches.app < static_cast<int>(m_apps.size())) {
+        const std::vector<GamePatch> *list = patches_of(m_apps[m_patches.app].title_id);
+        m_patches.row = visible(m_patches.scroll, LIST_BOTTOM - LIST_Y, ROW_H, list ? static_cast<int>(list->size()) : 0, m_patches.row);
+    }
+    if (!m_settings.open)
+        return;
     if (m_settings_fling.busy() && !m_settings.picker.open)
         m_settings.row = visible(m_settings.scroll, LIST_BOTTOM - LIST_Y, ROW_H, settings_rows(), m_settings.row);
     if (m_picker_fling.busy() && m_settings.picker.open) {
@@ -2049,6 +2053,8 @@ void Frontend::update(float dt, const Input &raw_input) {
         else if (m_explorer.sub == ExplorerSub::scan_list)
             m_explorer_list_fling.step(m_explorer.scan_scroll, explorer_scan_max(), dt);
     }
+    if (m_patches.open)
+        m_patches_fling.step(m_patches.scroll, patches_max(), dt);
     keep_focus_in_lists();
 
     // The Library's focused row stays in view (not while a finger has it).
@@ -3112,6 +3118,7 @@ void Frontend::open_patches(int app) {
     m_patches.app = app;
     m_patches.row = 0;
     m_patches.scroll = 0.f;
+    m_patches_fling = {};
     m_host.scan_patches(); // what is on the card now
 }
 
