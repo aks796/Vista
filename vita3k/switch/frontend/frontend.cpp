@@ -1556,8 +1556,12 @@ float Frontend::library_max() const {
 Frontend::TouchList Frontend::touch_list() {
     if (m_menu.open || m_question.open || m_dialog.open || m_working.active)
         return {};
-    if (m_patches.open)
-        return { &m_patches_fling, &m_patches.scroll, patches_max() };
+    if (m_patches.open) {
+        const float max = patches_max();
+        if (max <= 0.f)
+            return {};
+        return { &m_patches_fling, &m_patches.scroll, max };
+    }
     if (m_settings.open) {
         if (m_settings.picker.open)
             return { &m_picker_fling, &m_settings.picker.scroll, picker_max() };
