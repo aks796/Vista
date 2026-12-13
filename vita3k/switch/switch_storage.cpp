@@ -111,6 +111,8 @@ struct SmbDir {
     size_t entry_index = 0;
     bool from_cache = false;
     bool complete = false;
+    // More entries than SMB_DIR_ENTRY_LIMIT: the listing is not cached as complete
+    bool truncated = false;
     char path[PATH_MAX]{};
 };
 
@@ -913,6 +915,7 @@ int smb_dirreset_cb(_reent *r, DIR_ITER *state) {
     if (dir->entries)
         dir->entries->clear();
     dir->complete = false;
+    dir->truncated = false;
     succeed(r);
     return 0;
 }
@@ -942,7 +945,11 @@ int smb_dirnext_cb(_reent *r, DIR_ITER *state, char *name, struct stat *out) {
         const smb2dirent *entry = smb2_readdir(mount->context, dir->handle);
         if (!entry) {
             dir->complete = true;
-            if (dir->entries) {
+            if (dir->truncated) {
+                // Only the first SMB_DIR_ENTRY_LIMIT entries were kept: listed again from the server
+                // next time, not from the cache as if they were all of them
+                mount->dir_cache.erase(dir->path);
+            } else if (dir->entries) {
                 if (mount->dir_cache.size() >= SMB_DIR_CACHE_LIMIT)
                     mount->dir_cache.erase(mount->dir_cache.begin());
                 mount->dir_cache[dir->path] = { *dir->entries, std::chrono::steady_clock::now() + SMB_DIR_CACHE_TTL, true };
@@ -962,6 +969,8 @@ int smb_dirnext_cb(_reent *r, DIR_ITER *state, char *name, struct stat *out) {
                 inc.entries.push_back(cached_entry);
             inc.expires = std::chrono::steady_clock::now() + SMB_DIR_CACHE_TTL;
             inc.complete = false;
+        } else if (dir->entries) {
+            dir->truncated = true;
         }
         succeed(r);
         return 0;
