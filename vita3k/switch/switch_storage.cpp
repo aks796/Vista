@@ -866,7 +866,14 @@ DIR_ITER *smb_diropen_cb(_reent *r, DIR_ITER *state, const char *source) {
     }
     dir->handle = smb2_opendir(mount->context, path);
     if (!dir->handle) {
-        fail(r, smb_error(*mount, 0, ENOENT));
+        if (smb2_get_nterror(mount->context) == 0) {
+            // The socket failed. smb2_opendir has freed what its queued request
+            // points at, so the context isn't used again, not even for an echo.
+            mark_smb_lost(*mount);
+            fail(r, ENOTCONN);
+        } else {
+            fail(r, smb_error(*mount, 0, ENOENT));
+        }
         return nullptr;
     }
     dir->entries = new (std::nothrow) std::vector<CachedEntry>();
