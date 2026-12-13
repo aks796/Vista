@@ -118,7 +118,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_DELETE_LOSSLESS = 107, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME,
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_DELETE_LOSSLESS = 107, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME, ACT_PATCHES, ACT_PATCH,
     ACT_EXP_INSTALL = 200, ACT_EXP_INSTALL_ZRIF, ACT_EXP_OPEN_DIR, ACT_EXP_TOGGLE_SCAN, ACT_EXP_INSTALL_FOLDER, ACT_EXP_INSTALL_CURRENT_FOLDER, ACT_EXP_SMB_CONNECT, ACT_EXP_SMB_DISCONNECT, ACT_EXP_SMB_EDIT, ACT_EXP_SMB_DELETE, ACT_EXP_SMB_DELETE_CONFIRM, ACT_EXP_USB_EJECT };
 
 // The bar the button hints sit on.
@@ -301,6 +301,8 @@ private:
         int shop_page = 0, shop_focus = 0, detail_focus = 0, popover_choice = 0;
         bool explorer_open = false;
         int explorer_sub = 0, explorer_focus = 0;
+        bool patches_open = false;
+        int patches_row = 0;
     };
     UiState ui_state() const;
     void play_sounds(const UiState &before, uint32_t pressed);
@@ -387,6 +389,27 @@ private:
     const Texture &qr_texture(const std::string &link);
     float text_with_qr(float x, float top, float w, const std::vector<std::string> &lines, float text_size, float line_h, Color color,
         const std::string &link, const std::string &shown, bool draw);
+
+    // A game's Patches (its options): plugins and files from Vista's patch list and
+    // Vita3K's code patches, each on or off, the recommended first.
+    void receive_patches();
+    const std::vector<GamePatch> *patches_of(const std::string &title_id) const;
+    void open_patches(int app);
+    void handle_patches(uint32_t pressed, uint32_t repeated, const Input &input);
+    void switch_patch(bool update);
+    void draw_patches();
+    float patches_max() const;
+    GamePatches m_game_patches;
+    struct PatchesView {
+        bool open = false;
+        float t = 0.f;
+        int app = -1;
+        int row = 0;
+        float scroll = 0.f;
+        std::string job_name; // the patch being put on or taken off
+        bool job_on = false;
+    } m_patches;
+    Fling m_patches_fling;
 
     // Settings
     void open_settings(int app);
@@ -1197,6 +1220,7 @@ void Frontend::load() {
             m_shop.kind = i;
     m_host.scan_library();
     m_host.scan_store();
+    m_host.scan_patches();
 }
 
 void Frontend::unload() {
@@ -1368,6 +1392,8 @@ Frontend::UiState Frontend::ui_state() const {
     state.page = focus_slot().page;
     state.live_focus = m_live_focus;
     state.settings_open = m_settings.open;
+    state.patches_open = m_patches.open;
+    state.patches_row = m_patches.row;
     state.picker_open = m_settings.picker.open;
     state.level = m_settings.level;
     state.row = m_settings.row;
@@ -1431,6 +1457,13 @@ void Frontend::play_sounds(const UiState &before, uint32_t pressed) {
             play(now.explorer_sub != 0 ? Sound::open : Sound::back, 0.8f);
         else if (now.explorer_focus != before.explorer_focus)
             play(Sound::move);
+    } else if (now.patches_open != before.patches_open)
+        play(now.patches_open ? Sound::open : Sound::back, 0.8f);
+    else if (now.patches_open) {
+        if (now.patches_row != before.patches_row)
+            play(Sound::move);
+        else if (pressed & (BUTTON_UP | BUTTON_DOWN))
+            play(Sound::edge);
     } else if (now.shop_open != before.shop_open)
         play(now.shop_open ? Sound::open : Sound::back);
     else if (now.shop_open) {
@@ -1523,6 +1556,8 @@ float Frontend::library_max() const {
 Frontend::TouchList Frontend::touch_list() {
     if (m_menu.open || m_question.open || m_dialog.open || m_working.active)
         return {};
+    if (m_patches.open)
+        return { &m_patches_fling, &m_patches.scroll, patches_max() };
     if (m_settings.open) {
         if (m_settings.picker.open)
             return { &m_picker_fling, &m_settings.picker.scroll, picker_max() };
@@ -1586,7 +1621,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     const float dy = input.touch_y - m_drag_y;
     m_drag_y = input.touch_y;
     // Sideways between the Games and the Library: the pages follow the finger.
-    const bool tabs_free = m_mode == Mode::home && !m_shop.open && !m_explorer.open && !m_settings.open && !m_menu.open && !m_question.open && !m_dialog.open
+    const bool tabs_free = m_mode == Mode::home && !m_shop.open && !m_explorer.open && !m_settings.open && !m_patches.open && !m_menu.open && !m_question.open && !m_dialog.open
         && !m_working.active && !m_popover.open && !m_icon_picker.open && !m_setup.open && !m_page_drag && !m_moving.on && !m_folder_open;
     if (m_swiping && tabs_free) {
         if (!m_tab_drag) {
@@ -1615,7 +1650,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
         list.fling->drag(*list.pos, list.max, input.touch_y, dy, now);
         return;
     }
-    const bool on_pages = m_mode == Mode::home && m_tab == 0 && !m_settings.open && !m_menu.open && !m_question.open
+    const bool on_pages = m_mode == Mode::home && m_tab == 0 && !m_settings.open && !m_patches.open && !m_menu.open && !m_question.open
         && !m_dialog.open && !m_working.active;
     if (on_pages) {
         if (!m_page_drag) {
@@ -1715,8 +1750,10 @@ void Frontend::update(float dt, const Input &raw_input) {
         m_settings_fling.stop();
         m_picker_fling.stop();
         m_explorer_list_fling.stop();
+        m_patches_fling.stop();
     }
     receive_images();
+    receive_patches();
     receive_library();
     receive_store();
     receive_themes();
@@ -1772,6 +1809,7 @@ void Frontend::update(float dt, const Input &raw_input) {
 
     m_dialog.t = m_dialog.open ? std::min(1.f, m_dialog.t + dt / 0.18f) : std::max(0.f, m_dialog.t - dt / 0.15f);
     m_settings.t = m_settings.open ? std::min(1.f, m_settings.t + dt / 0.28f) : std::max(0.f, m_settings.t - dt / 0.22f);
+    m_patches.t = m_patches.open ? std::min(1.f, m_patches.t + dt / 0.28f) : std::max(0.f, m_patches.t - dt / 0.22f);
     auto &picker = m_settings.picker;
     picker.t = picker.open ? std::min(1.f, picker.t + dt / 0.2f) : std::max(0.f, picker.t - dt / 0.16f);
 
@@ -1782,6 +1820,10 @@ void Frontend::update(float dt, const Input &raw_input) {
     m_theme_detail.t = m_theme_detail.open ? std::min(1.f, m_theme_detail.t + dt / 0.28f) : std::max(0.f, m_theme_detail.t - dt / 0.2f);
     m_popover.t = m_popover.open ? std::min(1.f, m_popover.t + dt / 0.16f) : std::max(0.f, m_popover.t - dt / 0.12f);
     if (m_working.active && (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET)) {
+        std::string label;
+        m_working.progress = m_host.job_progress(label);
+    }
+    if (m_working.active && m_working.action == ACT_PATCH) {
         std::string label;
         m_working.progress = m_host.job_progress(label);
     }
@@ -1852,6 +1894,8 @@ void Frontend::update(float dt, const Input &raw_input) {
         handle_question(pressed, input);
     } else if (m_menu.open) {
         handle_menu(pressed, repeated, input);
+    } else if (m_patches.open) {
+        handle_patches(pressed, repeated, input);
     } else if (m_settings.open) {
         handle_settings(pressed, repeated, input);
     } else if (m_explorer.open) {
@@ -2226,6 +2270,8 @@ std::string Frontend::screen_now() const {
     }
     if (m_settings.open || m_settings.t > 0.f)
         return "Settings";
+    if (m_patches.open || m_patches.t > 0.f)
+        return "a game's Patches";
     if (m_mode != Mode::home)
         return "a LiveArea";
     if (m_tab_t > 0.001f && m_tab_t < 0.999f)
@@ -2489,7 +2535,7 @@ void Frontend::offer_lossless() {
         }
         return;
     }
-    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_shop.open
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_patches.open || m_shop.open
         || m_popover.open || m_icon_picker.open || m_support.open || m_mode != Mode::home)
         return; // later, when the screen is free
     m_lossless = LosslessStep::done;
@@ -2514,7 +2560,7 @@ void Frontend::offer_lossless() {
 // Once, when the games played on Vista add up to five hours: whether it was
 // worth it, on the home screen and never in a game. Asked or not, never again.
 void Frontend::offer_support() {
-    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_shop.open
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_patches.open || m_shop.open
         || m_popover.open || m_icon_picker.open || m_mode != Mode::home)
         return; // later, when the screen is free
     m_support.checked = true;
@@ -3041,6 +3087,179 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
 }
 
 // ---------------------------------------------------------------------------
+// Patches
+
+void Frontend::receive_patches() {
+    GamePatches patches;
+    if (!m_host.take_patches(patches))
+        return;
+    m_game_patches = std::move(patches);
+    if (m_patches.open) {
+        const std::vector<GamePatch> *list = patches_of(m_apps[m_patches.app].title_id);
+        m_patches.row = list ? std::clamp(m_patches.row, 0, static_cast<int>(list->size()) - 1) : 0;
+    }
+}
+
+const std::vector<GamePatch> *Frontend::patches_of(const std::string &title_id) const {
+    const auto it = m_game_patches.games.find(title_id);
+    return it == m_game_patches.games.end() || it->second.empty() ? nullptr : &it->second;
+}
+
+void Frontend::open_patches(int app) {
+    if (!patches_of(m_apps[app].title_id))
+        return;
+    m_patches.open = true;
+    m_patches.app = app;
+    m_patches.row = 0;
+    m_patches.scroll = 0.f;
+    m_host.scan_patches(); // what is on the card now
+}
+
+float Frontend::patches_max() const {
+    const std::vector<GamePatch> *list = m_patches.app >= 0 ? patches_of(m_apps[m_patches.app].title_id) : nullptr;
+    return std::max(0.f, (list ? static_cast<float>(list->size()) : 0.f) * ROW_H - (LIST_BOTTOM - LIST_Y));
+}
+
+// A on a patch: on or off (a download first for plugins and files); X: its update.
+void Frontend::switch_patch(bool update) {
+    const std::string title_id = m_apps[m_patches.app].title_id;
+    const std::vector<GamePatch> *list = patches_of(title_id);
+    if (!list || m_patches.row >= static_cast<int>(list->size()))
+        return;
+    const GamePatch &patch = (*list)[m_patches.row];
+    if (!patch.on && !patch.needs_update.empty()) {
+        show_dialog(m_lang("Needs the game's update {}.", patch.needs_update));
+        return;
+    }
+    if (!patch.on && !patch.blocked.empty()) {
+        show_dialog(m_lang("Remove {} first.", patch.blocked));
+        return;
+    }
+    const bool on = update || !patch.on;
+    if (!m_host.start_job(on ? Job::patch_on : Job::patch_off, title_id + "\n" + patch.id)) {
+        show_dialog("That could not be done. The details are in vista.log.");
+        return;
+    }
+    const bool download = patch.kind == "plugin" || patch.kind == "files";
+    m_patches.job_name = patch.name;
+    m_patches.job_on = on;
+    m_working.active = true;
+    m_working.action = ACT_PATCH;
+    m_working.target = title_id + "\n" + patch.id;
+    m_working.progress = -1.f;
+    m_working.label = update ? m_lang("Updating {}", patch.name)
+        : on                 ? (download ? m_lang("Installing {}", patch.name) : m_lang("Turning on {}", patch.name))
+                             : (download ? m_lang("Removing {}", patch.name) : m_lang("Turning off {}", patch.name));
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::select, 0.8f);
+}
+
+void Frontend::handle_patches(uint32_t pressed, uint32_t repeated, const Input &input) {
+    const std::vector<GamePatch> *list = patches_of(m_apps[m_patches.app].title_id);
+    const int rows = list ? static_cast<int>(list->size()) : 0;
+    if (pressed & BUTTON_B) {
+        m_patches.open = false;
+        return;
+    }
+    if (rows == 0)
+        return;
+    if (repeated & BUTTON_UP)
+        m_patches.row = std::max(0, m_patches.row - 1);
+    if (repeated & BUTTON_DOWN)
+        m_patches.row = std::min(rows - 1, m_patches.row + 1);
+    const GamePatch &patch = (*list)[std::clamp(m_patches.row, 0, rows - 1)];
+    if (pressed & BUTTON_A) {
+        switch_patch(false);
+    } else if ((pressed & BUTTON_X) && patch.update) {
+        switch_patch(true);
+    } else if (pressed & BUTTON_Y) {
+        // What it does (who made it is on its row), and its page as a QR code
+        const std::string text = patch.summary.empty() ? patch.author : patch.summary;
+        const bool page = !patch.source.empty() && patch.source.find('.') != std::string::npos;
+        show_dialog(text, page ? "https://" + patch.source : std::string(), page ? patch.source : std::string(), patch.name);
+    } else if (tapped(input) && input.touch_y >= LIST_Y && input.touch_y < LIST_BOTTOM && input.touch_x >= CARD_X && input.touch_x < CARD_X + CARD_W) {
+        const int row = static_cast<int>((input.touch_y - LIST_Y + m_patches.scroll) / ROW_H);
+        if (row >= 0 && row < rows) {
+            m_patches.row = row;
+            switch_patch(false);
+        }
+    }
+    // The focused row stays in view
+    const float top = m_patches.row * ROW_H, view = LIST_BOTTOM - LIST_Y;
+    if (!m_patches_fling.busy()) {
+        if (top < m_patches.scroll)
+            m_patches.scroll = top;
+        else if (top + ROW_H > m_patches.scroll + view)
+            m_patches.scroll = top + ROW_H - view;
+    }
+}
+
+void Frontend::draw_patches() {
+    // As a game's Settings: over its blurred picture, a glass card of rows.
+    const float t = ease_out(m_patches.t);
+    if (m_patches.app < 0 || m_patches.app >= static_cast<int>(m_apps.size()))
+        return;
+    draw_background(t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.15f * t }, { 0, 0, 0, 0.3f * t });
+    m_gfx.set_transform({ lerp(0.97f, 1.f, t), SCREEN_W * 0.5f, SCREEN_H * 0.5f, 0, 0, t });
+    const AppInfo &app = m_apps[m_patches.app];
+    draw_bubble(m_icons[m_patches.app], CARD_X + 30.f, 92.f, 58.f, 0.f, 1.f);
+    m_fonts.draw(app.title, CARD_X + 76.f, 80.f, 17.f, TEXT_DIM, Align::left, false, CARD_W - 120.f);
+    m_fonts.draw("Patches", CARD_X + 76.f, 112.f, 28.f, WHITE, Align::left, true, CARD_W - 120.f);
+
+    static const std::vector<GamePatch> none;
+    const std::vector<GamePatch> *found = patches_of(app.title_id);
+    const std::vector<GamePatch> &list = found ? *found : none;
+    const int rows = static_cast<int>(list.size());
+    const float card_bottom = std::min(CARD_BOTTOM, LIST_Y + std::max(1, rows) * ROW_H + 8.f);
+    draw_glass({ CARD_X, CARD_Y, CARD_W, card_bottom - CARD_Y }, 20.f, 1.f);
+    const Rect view{ CARD_X, LIST_Y, CARD_W, LIST_BOTTOM - LIST_Y };
+    m_gfx.set_clip(&view);
+    for (int i = 0; i < rows; i++) {
+        const GamePatch &patch = list[i];
+        const float y = LIST_Y + i * ROW_H - m_patches.scroll;
+        if (y + ROW_H < view.y || y > view.y + view.h)
+            continue;
+        const float mid = y + ROW_H * 0.5f;
+        const bool selected = i == m_patches.row;
+        const bool locked = !patch.on && !(patch.blocked.empty() && patch.needs_update.empty());
+        if (selected)
+            draw_row_highlight({ CARD_X + 10.f, y + 3.f, CARD_W - 20.f, ROW_H - 6.f }, 1.f);
+        else if (i > 0)
+            m_gfx.rect({ CARD_X + 28.f, y, CARD_W - 56.f, 1.f }, SEPARATOR, SEPARATOR);
+        // Its name, and who made it under it
+        std::string by = patch.author;
+        if (!patch.version.empty())
+            by += (by.empty() ? "" : "  ") + std::string("v") + patch.version;
+        const Color ink = locked ? Color{ 1, 1, 1, 0.35f } : selected ? WHITE : Color{ 1, 1, 1, 0.88f };
+        m_fonts.draw(patch.name, CARD_X + 44.f, by.empty() ? mid + m_fonts.cap_height(21.f) * 0.5f : mid - 3.f, 21.f, ink, Align::left, false,
+            CARD_W * 0.55f);
+        if (!by.empty())
+            m_fonts.draw(by, CARD_X + 44.f, mid + 19.f, 15.f, locked ? Color{ 1, 1, 1, 0.3f } : TEXT_DIM, Align::left, false, CARD_W * 0.55f);
+        // On or off: a switch, lit with the accent when on
+        const float right = CARD_X + CARD_W - 36.f;
+        const Rect track{ right - 54.f, mid - 15.f, 54.f, 30.f };
+        const float there = locked ? 0.4f : 1.f;
+        m_gfx.rounded_rect(track, 15.f, patch.on ? accent().color : Color{ 1, 1, 1, 0.2f * there },
+            patch.on ? accent().deep : Color{ 1, 1, 1, 0.14f * there });
+        const Rect knob = Rect::centered(patch.on ? track.x + track.w - 15.f : track.x + 15.f, track.cy(), 24.f, 24.f);
+        m_gfx.rounded_rect({ knob.x, knob.y + 2.f, knob.w, knob.h }, 12.f, { 0, 0, 0, 0.3f * there }, 4.f);
+        m_gfx.rounded_rect(knob, 12.f, WHITE.with_alpha(there), Color{ 0.88f, 0.9f, 0.94f, there });
+        const char *tag = patch.update ? "Update available" : patch.recommended ? "Recommended" : nullptr;
+        if (tag)
+            m_fonts.draw(tag, track.x - 18.f, mid + m_fonts.cap_height(17.f) * 0.5f, 17.f, accent().light, Align::right, false, CARD_W * 0.3f);
+    }
+    m_gfx.set_clip(nullptr);
+    const float content = rows * ROW_H;
+    if (content > view.h) {
+        const float bar_h = std::max(40.f, view.h * view.h / content);
+        const float bar_y = view.y + (view.h - bar_h) * clamp01(m_patches.scroll / (content - view.h));
+        m_gfx.rounded_rect({ CARD_X + CARD_W - 12.f, bar_y, 4.f, bar_h }, 2.f, { 1, 1, 1, 0.22f });
+    }
+    m_gfx.reset_transform();
+}
+
+// ---------------------------------------------------------------------------
 // Theme
 
 void Frontend::request_wallpaper() {
@@ -3322,7 +3541,7 @@ void Frontend::receive_library() {
 // Something the emulator wants from the internet is offered once, on its own
 // (later it waits in the Library).
 void Frontend::offer_downloads() {
-    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_mode != Mode::home)
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_patches.open || m_mode != Mode::home)
         return;
     std::string seen = m_host.preference("offers-seen");
     for (const LibraryItem &item : m_library.pending) {
@@ -3566,6 +3785,8 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.items.insert(menu.items.begin() + 2, { { "Rename", ACT_RENAME_GAME }, { "Choose icon", ACT_ICON } });
     if (m_host.shortcuts_available())
         menu.items.insert(menu.items.begin() + 2, { "Add to HOME Menu", ACT_SHORTCUT });
+    if (patches_of(m_apps[app].title_id))
+        menu.items.insert(menu.items.begin() + 2, { "Patches", ACT_PATCHES });
     m_menu = std::move(menu);
 }
 
@@ -3762,6 +3983,10 @@ void Frontend::act(int action) {
     case ACT_SETTINGS:
         if (const int app = app_index(target); app >= 0)
             open_settings(app);
+        break;
+    case ACT_PATCHES:
+        if (const int app = app_index(target); app >= 0)
+            open_patches(app);
         break;
     case ACT_DELETE_GAME:
         ask(m_lang("Delete {}?", name), "The game, its updates and its add-ons are removed from the SD card. Its saved data stays.",
@@ -3991,6 +4216,16 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
+    if (m_working.action == ACT_PATCH) {
+        // The page shows the patch on or off once the host's list says so (receive_patches)
+        if (!ok) {
+            const std::string why = m_host.job_message();
+            show_dialog(std::string(m_patches.job_on ? m_lang("{} could not be installed.", m_patches.job_name)
+                                                     : m_lang("{} could not be removed.", m_patches.job_name))
+                + " " + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
+        }
+        return;
+    }
     if (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET) {
         const std::string path = m_host.job_output();
         if (ok && !path.empty()) {
@@ -4197,6 +4432,8 @@ void Frontend::draw() {
             draw_explorer();
         if (m_settings.t > 0.f)
             draw_settings();
+        if (m_patches.t > 0.f)
+            draw_patches();
         draw_status(m_mode == Mode::home ? 0.f : live);
         draw_bottom(m_mode == Mode::home ? 0.f : live);
         if (m_menu.t > 0.f)
@@ -4229,9 +4466,9 @@ void Frontend::draw_background(float alpha) {
 }
 void Frontend::draw_status(float live_amount) {
     // Left: the open LiveArea's game, or the tabs on the home screen.
-    if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f && m_shop.t < 1.f) {
+    if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f && m_patches.t < 1.f && m_shop.t < 1.f) {
         const AppInfo &app = m_apps[m_live_app];
-        const float a = live_amount * (1.f - m_settings.t) * (1.f - ease_out(m_shop.t));
+        const float a = live_amount * (1.f - m_settings.t) * (1.f - m_patches.t) * (1.f - ease_out(m_shop.t));
         const float w = m_fonts.draw(app.title, 50.f, 31.f, 20.f, WHITE.with_alpha(a), Align::left, true, 640.f);
         if (!app.settings_app && !app.store_app) {
             std::string detail = app.title_id;
@@ -4240,7 +4477,7 @@ void Frontend::draw_status(float live_amount) {
             m_fonts.draw(detail, 50.f + w + 16.f, 31.f, 16.f, { 1, 1, 1, 0.55f * a });
         }
     }
-    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t)) * (1.f - ease_out(m_explorer.t) * 0.65f) * (1.f - ease_out(m_folder_t));
+    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_patches.t)) * (1.f - ease_out(m_shop.t)) * (1.f - ease_out(m_explorer.t) * 0.65f) * (1.f - ease_out(m_folder_t));
     if (tabs > 0.f && intro_at(0.1f, 0.45f) > 0.f)
         m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)), {}, -1.f, 40.f, true);
     // Right: the time and the battery.
@@ -4266,6 +4503,15 @@ void Frontend::draw_bottom(float live_amount) {
     }
     if (m_dialog.open) {
         draw_hints({ { 'A', "OK" } }, 1.f);
+        return;
+    }
+    if (m_patches.open) {
+        const std::vector<GamePatch> *list = m_patches.app >= 0 ? patches_of(m_apps[m_patches.app].title_id) : nullptr;
+        const bool update = list && m_patches.row < static_cast<int>(list->size()) && (*list)[m_patches.row].update;
+        if (update)
+            draw_hints({ { 'A', "Select" }, { 'X', "Update" }, { 'Y', "Information" }, { 'B', "Back" } }, ease_out(m_patches.t));
+        else
+            draw_hints({ { 'A', "Select" }, { 'Y', "Information" }, { 'B', "Back" } }, ease_out(m_patches.t));
         return;
     }
     const float settings = ease_out(m_settings.t);
@@ -6274,7 +6520,7 @@ void Frontend::draw_working() {
     m_gfx.set_transform({ lerp(0.95f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.6f);
     draw_spinner(card.x + 58.f, card.cy(), 18.f, 1.f);
-    const bool bar = (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET) && m_working.progress >= 0.f;
+    const bool bar = (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET || m_working.action == ACT_PATCH) && m_working.progress >= 0.f;
     m_fonts.draw(m_working.label, card.x + 98.f, card.cy() + m_fonts.cap_height(21.f, true) * 0.5f - (bar ? 9.f : 0.f), 21.f, WHITE,
         Align::left, true, card.w - 130.f);
     if (bar) {

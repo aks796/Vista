@@ -36,7 +36,7 @@ void Frontend::draw_count_badge(int count, float cx, float cy, float alpha) {
 // Once for each new Vista, and for each new Xenosphere build (or Atmosphère
 // without it), when the screen is free: "Later" is the last word on it.
 void Frontend::offer_update() {
-    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_shop.open
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_patches.open || m_shop.open
         || m_popover.open || m_icon_picker.open || m_support.open || m_mode != Mode::home)
         return; // later, when the screen is free
     if (m_update.newer && !m_update_job.active && !m_update_job.installed && m_host.preference("update-seen") != m_update.tag) {

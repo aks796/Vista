@@ -41,7 +41,11 @@ using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 // it can check itself: a download's pinned SHA-256.
 bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error,
     size_t max_bytes = 32u * 1024 * 1024);
-// The same with extra request headers ("Name: value"). With `any_status`,
+// The same from a server whose certificate is checked (switch_roots.h: GitHub's): for a list
+// that says itself what to download, with the checksums.
+bool https_get_verified(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error,
+    size_t max_bytes);
+// https_get with extra request headers ("Name: value"). With `any_status`,
 // every answer is returned with its status (not only 200).
 bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes = 8u * 1024 * 1024);

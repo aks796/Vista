@@ -172,6 +172,7 @@ elseif(SWITCH)
 			switch/switch_forwarder.cpp
 			switch/switch_griddb.cpp
 			switch/switch_music.cpp
+			switch/switch_patches.cpp
 			switch/switch_at9.cpp
 			switch/switch_storage.cpp
 			switch/switch_store.cpp

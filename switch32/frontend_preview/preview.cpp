@@ -605,8 +605,57 @@ public:
         out = m_library_source;
         return true;
     }
+    // Patches: a sample list for R&C (PCSA00133), Gravity Rush (PCSA00011) and Itadaki Street
+    // (PCSG00932: without the update it needs), turned on and off by the jobs.
+    void scan_patches() override {
+        if (m_patches.games.empty()) {
+            const auto patch = [](const char *id, const char *name, const char *author, const char *kind, const char *version, bool recommended,
+                                   bool on, const char *summary, const char *source) {
+                vfe::GamePatch p;
+                p.id = id;
+                p.name = name;
+                p.author = author;
+                p.kind = kind;
+                p.version = version;
+                p.recommended = recommended;
+                p.on = on;
+                p.summary = summary;
+                p.source = source;
+                return p;
+            };
+            m_patches.games["PCSA00133"] = {
+                patch("rc-collection-fixes", "Collection Fixes", "zm2283145", "plugin", "1.3.0", true, false,
+                    "Music loops and transitions, stuck weapon sounds, glass, fullscreen movies, widescreen HUD and lower input latency for Ratchet & Clank 1-3.",
+                    "github.com/zm2283145/ratchet-and-clank-vita-patchs"),
+            };
+            m_patches.games["PCSA00011"] = {
+                patch("gr544p", "GR544P", "junminlee2004", "plugin", "4.0", false, false, "Renders Gravity Rush at 960x544.", "github.com/junminlee2004/GR544P"),
+            };
+            m_patches.games["PCSG00932"] = {
+                patch("itadaki-en", "English translation", "fishyitadaki", "files", "1.2", true, false, "The whole game in English.",
+                    "github.com/fishyitadaki/itadakivitaeng"),
+            };
+            m_patches.games["PCSG00932"].front().needs_update = "1.02";
+        }
+        m_patches_sent = false;
+    }
+    bool take_patches(vfe::GamePatches &out) override {
+        if (m_patches_sent)
+            return false;
+        m_patches_sent = true;
+        out = m_patches;
+        return true;
+    }
+
     bool start_job(vfe::Job job, const std::string &target) override {
         std::printf("job %d %s\n", static_cast<int>(job), target.c_str());
+        if (job == vfe::Job::patch_on || job == vfe::Job::patch_off) {
+            const size_t split = target.find('\n');
+            for (vfe::GamePatch &p : m_patches.games[target.substr(0, split)])
+                if (p.id == target.substr(split + 1))
+                    p.on = job == vfe::Job::patch_on;
+            m_patches_sent = false;
+        }
         if (job == vfe::Job::delete_file)
             std::erase_if(m_library_source.pending, [&](const vfe::LibraryItem &i) { return i.path == target; });
         m_job_done_at = seconds() + 1.2;
@@ -625,6 +674,8 @@ private:
     std::map<std::string, std::string> m_preferences;
     vfe::Library m_library_source;
     double m_library_at = -1, m_job_done_at = 0;
+    vfe::GamePatches m_patches;
+    bool m_patches_sent = true;
     struct Step {
         std::string op, arg, arg2, arg3, arg4, arg5;
     };

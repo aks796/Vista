@@ -70,6 +70,13 @@ here takes away any right the GPL gives.
   [aks796/vista-compatibility](https://github.com/aks796/vista-compatibility)
   repository (read at each start; the card keeps the last copy). Edit that
   file, not the build, to change a rating.
+- Games' patches (a game's options, *Patches*): `patches.json` in the public
+  [aks796/vista-patches](https://github.com/aks796/vista-patches) repository
+  (fixes and translations: taiHEN plugins and rePatch files, each downloaded
+  from its author's release), read by `vita3k/switch/switch_patches.cpp`;
+  `data/patches/` is the copy a first start without a connection uses. 60 fps
+  is not a patch: it is the game's *Vblank rate*
+  (`vita3k/modules/guest_code_fixes.cpp`).
 - The 64-bit launcher NRO is `switch32/launcher/`; the HOME menu shortcut's
   program is `switch32/forwarder/` (rebuild it with its `build.sh`).
 - Every change is tested on real hardware by the maintainers; say what you

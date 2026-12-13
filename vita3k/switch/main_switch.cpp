@@ -117,6 +117,7 @@
 #include "switch_download.h"
 #include "switch_forwarder.h"
 #include "switch_griddb.h"
+#include "switch_patches.h"
 #include "switch_storage.h"
 #include "switch_store.h"
 #include "switch_update.h"
@@ -3169,7 +3170,8 @@ class SwitchHomeHost final : public vfe::Host {
     static constexpr const char *HOME_LAYOUT = VITA3K_SWITCH_SD_DIR "home-layout.txt";
 
 public:
-    SwitchHomeHost(SwitchFrameHost &frame, EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
+    SwitchHomeHost(SwitchFrameHost &frame, EmuEnvState &emuenv, std::map<std::string, std::string> app_paths,
+        const std::map<std::string, std::string> &app_versions)
         : m_frame(frame)
         , m_emuenv(emuenv)
         , m_app_paths(std::move(app_paths)) {
@@ -3183,6 +3185,13 @@ public:
             VITA3K_SWITCH_SD_DIR "install/", emuenv.vita_fs_path.string(), std::move(app_dirs));
         m_themes = std::make_unique<ThemeWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/themes.txt", VITA3K_SWITCH_SD_DIR "cache/themes/",
             VITA3K_SWITCH_SD_DIR "install/");
+        std::map<std::string, PatchWorker::Game> patch_games;
+        for (const auto &[title_id, path] : m_app_paths) {
+            const auto version = app_versions.find(title_id);
+            patch_games[title_id] = { path, version == app_versions.end() ? std::string() : version->second };
+        }
+        m_patches = std::make_unique<PatchWorker>((emuenv.static_assets_path / "data/patches/patches.json").string(), VITA3K_SWITCH_SD_DIR "patches/",
+            emuenv.vita_fs_path.string(), emuenv.patch_path.string(), std::move(patch_games));
         std::vector<std::string> installed;
         for (const VitaThemeFiles &theme : installed_vita_themes(emuenv.vita_fs_path))
             installed.push_back(theme.title);
@@ -3363,6 +3372,16 @@ public:
     bool start_job(vfe::Job job, const std::string &target) override {
         m_store_job = job == vfe::Job::store_download;
         m_theme_job = job == vfe::Job::theme_download;
+        m_patch_job = job == vfe::Job::patch_on || job == vfe::Job::patch_off;
+        if (m_patch_job) {
+            const size_t split = target.find('\n');
+            if (split == std::string::npos)
+                return false;
+            const std::string title_id = target.substr(0, split), patch_id = target.substr(split + 1);
+            const bool on = job == vfe::Job::patch_on;
+            LOG_INFO("Patches: {} {} for {}", on ? "putting on" : "taking off", patch_id, title_id);
+            return m_patches->start(title_id, patch_id, on);
+        }
         if (m_theme_job)
             return m_themes->start_download(target);
         if (m_store_job) {
@@ -3386,6 +3405,8 @@ public:
         return m_library->start_job(job, target);
     }
     bool job_finished(bool &ok) override {
+        if (m_patch_job)
+            return m_patches->finished(ok);
         const bool done = m_theme_job ? m_themes->download_finished(ok) : m_store_job ? m_store->download_finished(ok) : m_library->job_finished(ok);
         if (done && m_theme_delete) {
             // The Store's Themes no longer mark it installed.
@@ -3397,7 +3418,11 @@ public:
         }
         return done;
     }
-    std::string job_message() override { return m_theme_job ? m_themes->message() : m_store_job ? m_store->message() : m_library->job_message(); }
+    std::string job_message() override {
+        return m_patch_job ? m_patches->message() : m_theme_job ? m_themes->message() : m_store_job ? m_store->message() : m_library->job_message();
+    }
+    void scan_patches() override { m_patches->scan(); }
+    bool take_patches(vfe::GamePatches &out) override { return m_patches->take(out); }
     std::string job_output() override { return m_theme_job ? m_themes->output() : m_store_job ? m_store->output() : std::string(); }
     void find_themes(int sort, const std::string &search) override { m_themes->find(sort, search); }
     void more_themes() override { m_themes->more(); }
@@ -3471,6 +3496,8 @@ public:
     bool started_over_game() override { return switch32_takeover_active() != 0; }
     bool take_icon_choices(std::vector<vfe::IconChoice> &out) override { return m_library->take_icon_choices(out); }
     float job_progress(std::string &label) override {
+        if (m_patch_job)
+            return m_patches->progress(label);
         return m_theme_job ? m_themes->progress(label) : m_store_job ? m_store->progress(label) : m_library->job_progress(label);
     }
 
@@ -4228,8 +4255,10 @@ private:
     std::unique_ptr<ExplorerWorker> m_explorer;
     std::unique_ptr<StoreWorker> m_store;
     std::unique_ptr<ThemeWorker> m_themes;
+    std::unique_ptr<PatchWorker> m_patches;
     bool m_store_job = false; // the running job is the Store's download
     bool m_theme_job = false; // ...or a theme's
+    bool m_patch_job = false; // ...or a patch's
     bool m_theme_delete = false; // the Library worker is deleting a Vita theme
     std::string m_vita_theme_value; // the Vita theme row's current choice (add_vita_theme_choices)
     PadState m_pad{};
@@ -4570,7 +4599,7 @@ bool install_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvSta
 // back in `title_id`. Everything it made on the GPU is gone when it returns.
 HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     std::vector<vfe::AppInfo> apps;
-    std::map<std::string, std::string> app_paths;
+    std::map<std::string, std::string> app_paths, app_versions;
     for (const app::AppEntry &entry : app::get_apps(emuenv)) {
         vfe::AppInfo app;
         const std::string path = entry.path.empty() ? entry.title_id : entry.path;
@@ -4584,6 +4613,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         app.icon = chosen_icon(entry.title_id);
         app.own_settings = config::has_custom_config(emuenv.config_path, path);
         app_paths[entry.title_id] = path;
+        app_versions[entry.title_id] = entry.app_ver;
         apps.push_back(std::move(app));
     }
 
@@ -4662,7 +4692,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         if (frame.initialize_for_backend(renderer::Backend::OpenGL, "OpenGL", false, false) && frame.make_current()
             && vfe::load_gl([](const char *name) { return reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(eglGetProcAddress(name))); })) {
             frame.set_vsync(true);
-            SwitchHomeHost host(frame, emuenv, std::move(app_paths));
+            SwitchHomeHost host(frame, emuenv, std::move(app_paths), app_versions);
             SWITCH32_BOOT_NOTE("home: %d games", static_cast<int>(apps.size()));
             const vfe::Result result = vfe::run(host, apps, options);
             switch (result.action) {

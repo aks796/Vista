@@ -787,6 +787,14 @@ void find_ratchet_ticks(EmuEnvState &emuenv, const SceKernelModuleInfo &module) 
     constexpr uint16_t end[] = { 0x7800, 0x4770 };
     if (!is_valid_addr_range_size(mem, hidden, 12) || std::memcmp(Ptr<const uint8_t>(hidden + 8).get(mem), end, sizeof(end)) != 0)
         return;
+    // Its movw and movt of r0 too: a plugin's hook there (the Ratchet & Clank Collection fixes have one) leaves the end as
+    // it was, and the flag would be read from the hook
+    uint16_t mov[4];
+    std::memcpy(mov, Ptr<const uint8_t>(hidden).get(mem), sizeof(mov));
+    if ((mov[0] & 0xFBF0) != 0xF240 || (mov[1] & 0x8F00) != 0 || (mov[2] & 0xFBF0) != 0xF2C0 || (mov[3] & 0x8F00) != 0) {
+        LOG_WARN("{}: its ticks are hooked already, the vblank rate does not change its speed", module.module_name);
+        return;
+    }
     const Address flag = mov_value(mem, hidden, hidden + 4);
     const Address stub = create_hle_stub(mem, 0x795231B8, "ratchetHideNextTick");
     const auto jump = branch_code(stub, false);

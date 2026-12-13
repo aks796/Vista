@@ -16,11 +16,14 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "switch_download.h"
+#include "switch_roots.h"
 
 #include <miniz.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -232,6 +235,22 @@ uint32_t public_lookup(const std::string &host) {
 }
 
 // One connection: a socket, with TLS over it when the URL asks.
+bool trust_roots(SSL_CTX *ctx) {
+    X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+    BIO *pem = BIO_new_mem_buf(TRUSTED_ROOTS, -1);
+    if (!store || !pem)
+        return false;
+    int added = 0;
+    while (X509 *root = PEM_read_bio_X509(pem, nullptr, nullptr, nullptr)) {
+        added += X509_STORE_add_cert(store, root);
+        X509_free(root);
+    }
+    BIO_free(pem);
+    ERR_clear_error(); // the end of the list reads as an error
+    X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(ctx), X509_V_FLAG_NO_CHECK_TIME);
+    return added > 0;
+}
+
 class Connection {
 public:
     ~Connection() {
@@ -247,7 +266,7 @@ public:
         }
     }
 
-    bool open(const Url &url, std::string &error) {
+    bool open(const Url &url, bool verified, std::string &error) {
         if (g_cancelled) {
             error = "Vista is closing.";
             return false;
@@ -316,14 +335,23 @@ public:
             return false;
         }
         SSL_CTX_set_min_proto_version(m_ctx, TLS1_2_VERSION);
-        // No CA store on the console: what arrives is checked by its hash.
-        SSL_CTX_set_verify(m_ctx, SSL_VERIFY_NONE, nullptr);
+        // No CA store on the console: what arrives is checked by its hash, or (verified) the server
+        // is, against the few authorities in switch_roots.h. Dates are not: a console's clock may be off.
+        if (verified && !trust_roots(m_ctx)) {
+            error = "TLS is not available.";
+            return false;
+        }
+        SSL_CTX_set_verify(m_ctx, verified ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, nullptr);
         m_ssl = SSL_new(m_ctx);
         if (!m_ssl) {
             error = "TLS is not available.";
             return false;
         }
         SSL_set_tlsext_host_name(m_ssl, url.host.c_str());
+        if (verified && SSL_set1_host(m_ssl, url.host.c_str()) != 1) {
+            error = "TLS is not available.";
+            return false;
+        }
         SSL_set_fd(m_ssl, m_fd);
         if (SSL_connect(m_ssl) != 1) {
             char reason[160] = {};
@@ -379,10 +407,10 @@ struct Response {
 // Where a streamed body goes as it arrives (false stops the download).
 using Sink = std::function<bool(const uint8_t *data, size_t size)>;
 
-bool get_once(const Url &url, const std::vector<std::string> &headers, bool any_status, Response &response,
+bool get_once(const Url &url, bool verified, const std::vector<std::string> &headers, bool any_status, Response &response,
     std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink = {}) {
     Connection connection;
-    if (!connection.open(url, error))
+    if (!connection.open(url, verified, error))
         return false;
     std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host
         + "\r\nUser-Agent: Vita3K-Switch\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
@@ -563,7 +591,7 @@ bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progres
 }
 
 namespace {
-bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+bool request(const std::string &url, bool verified, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink);
 }
 
@@ -580,7 +608,12 @@ void allow_all() {
 
 bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes) {
-    return request(url, headers, any_status, body, status, progress, error, max_bytes, {});
+    return request(url, false, headers, any_status, body, status, progress, error, max_bytes, {});
+}
+
+bool https_get_verified(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes) {
+    int status = 0;
+    return request(url, true, {}, false, body, status, progress, error, max_bytes, {});
 }
 
 bool https_download_file(const std::string &url, const std::string &path, uint64_t expected_size, const std::string &sha256,
@@ -596,7 +629,7 @@ bool https_download_file(const std::string &url, const std::string &path, uint64
     uint64_t written = 0;
     std::vector<uint8_t> unused;
     int status = 0;
-    bool ok = request(url, {}, false, unused, status, progress, error, 0, [&](const uint8_t *data, size_t size) {
+    bool ok = request(url, false, {}, false, unused, status, progress, error, 0, [&](const uint8_t *data, size_t size) {
         EVP_DigestUpdate(hash, data, size);
         written += size;
         return std::fwrite(data, 1, size, file) == size;
@@ -632,7 +665,7 @@ bool https_download_file(const std::string &url, const std::string &path, uint64
 }
 
 namespace {
-bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+bool request(const std::string &url, bool verified, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink) {
     std::string current = url;
     for (int hop = 0; hop < 6; hop++) {
@@ -641,8 +674,12 @@ bool request(const std::string &url, const std::vector<std::string> &headers, bo
             error = "Not a web address: " + current;
             return false;
         }
+        if (verified && !parsed.tls) {
+            error = "The server moved the file to an address that cannot be checked.";
+            return false;
+        }
         Response response;
-        if (!get_once(parsed, headers, any_status, response, body, progress, error, max_bytes, sink))
+        if (!get_once(parsed, verified, headers, any_status, response, body, progress, error, max_bytes, sink))
             return false;
         status = response.status;
         if (response.status / 100 != 3)

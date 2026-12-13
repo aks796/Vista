@@ -24,6 +24,9 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 
 namespace {
 
@@ -155,4 +158,37 @@ Patches get_xml_patches(const fs::path &patch_dir, const std::string &titleid, c
     }
 
     return patches;
+}
+
+void record_patch_build(const fs::path &patch_dir, const std::string &titleid, const std::string &bin, const std::string &app_ver, uint32_t nid) {
+    if (titleid.empty())
+        return;
+    char nid_text[16];
+    std::snprintf(nid_text, sizeof(nid_text), "0x%08X", nid);
+    const std::string line = std::string(nid_text) + ' ' + (app_ver.empty() ? "-" : app_ver) + ' ' + file_name_of(bin) + '\n';
+    const fs::path path = patch_dir / "builds" / (titleid + ".txt");
+    {
+        std::ifstream old(path, std::ios::binary);
+        std::stringstream text;
+        text << old.rdbuf();
+        if (old && text.str() == line)
+            return;
+    }
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << line;
+}
+
+bool read_patch_build(const fs::path &patch_dir, const std::string &titleid, std::string &bin, std::string &app_ver, uint32_t &nid) {
+    std::ifstream file(patch_dir / "builds" / (titleid + ".txt"));
+    std::string nid_text;
+    if (!(file >> nid_text >> app_ver) || !std::getline(file >> std::ws, bin) || bin.empty())
+        return false;
+    if (app_ver == "-")
+        app_ver.clear();
+    const auto parsed = parse_hex(nid_text);
+    if (!parsed)
+        return false;
+    nid = *parsed;
+    return true;
 }

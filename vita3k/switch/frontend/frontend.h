@@ -173,7 +173,9 @@ struct Library {
 // download_compiler: the shader compiler into ur0:data (job_progress says how far).
 // theme_download: StoreTheme::line() of a theme into the install folder's Themes
 // (job_output names the file).
-enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, rename_game, download_firmware, download_compiler, store_download, theme_download, delete_theme };
+// patch_on, patch_off: "<title id>\n<GamePatch::id>": a patch installed (downloaded
+// first) or turned on for a game, and removed or turned off.
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, rename_game, download_firmware, download_compiler, store_download, theme_download, delete_theme, patch_on, patch_off };
 
 // Software Update (Settings): this Vista, the newest on GitHub, and Xenosphere
 // on this Switch. The host checks at the home screen's start (nothing happens
@@ -279,6 +281,28 @@ struct ThemeList {
     bool more() const { return !busy && (pages == 0 || pages_read < pages); }
 };
 
+// A game's patches (its options' Patches): Vista's patch list (aks796/vista-patches)
+// and Vita3K's (Vita3K/vita3k-patches).
+struct GamePatch {
+    std::string id; // "vita3k:<key>" Vita3K's, else the list's
+    std::string name, author, summary;
+    // code: a change to the game's code (Vita3K's list), on or off; plugin: a taiHEN
+    // plugin; files: files the game reads in place of its own (rePatch, reAddcont)
+    std::string kind;
+    std::string version; // the release it is (plugin, files)
+    std::string source; // where it is from ("github.com/<owner>/<repo>", a site)
+    uint64_t size = 0; // its download
+    bool recommended = false;
+    bool on = false; // installed, or turned on
+    bool update = false; // installed, and the list has a newer release
+    std::string blocked; // the patch that has to come off first (only one can have files in the game)
+    std::string needs_update; // the game's update it needs, when an older one is installed
+};
+struct GamePatches {
+    // Installed title ID -> its patches, the recommended first. Games with none are not in it.
+    std::map<std::string, std::vector<GamePatch>> games;
+    bool checked = false; // the lists came from GitHub this time (else the card's copies)
+};
 // One of SteamGridDB's icons for a game: its picture (RGBA) and where it is.
 struct IconChoice {
     int width = 0, height = 0;
@@ -463,6 +487,10 @@ public:
     virtual bool take_icon_choices(std::vector<IconChoice> &out) { return false; }
     // The icon the player chose for a game (empty: its own).
     virtual std::string app_icon(const std::string &title_id) { return {}; }
+    // The installed games' patches (scan_patches, then take_patches when they are
+    // known, and again when the lists came from GitHub). Jobs patch_on and patch_off.
+    virtual void scan_patches() {}
+    virtual bool take_patches(GamePatches &out) { return false; }
     // The Store's ports (scan_store, then take_store when they are known).
     virtual void scan_store() {}
     virtual bool take_store(Store &out) { return false; }

@@ -71,3 +71,8 @@ bool save_enabled_patches(const fs::path &patch_dir, const EnabledPatches &enabl
 bool patch_versions_equal(const std::string &a, const std::string &b);
 bool patch_entry_matches(const PatchEntry &entry, const std::string &titleid, const std::string &bin, const std::string &app_ver, uint32_t nid);
 Patches get_xml_patches(const fs::path &patch_dir, const std::string &titleid, const std::string &bin, const std::string &app_ver, uint32_t nid);
+
+// The build of a game seen at its start ("0x<NID> <version> <executable>" in
+// builds/<title id>.txt): the patches offered for it are the ones made for that build.
+void record_patch_build(const fs::path &patch_dir, const std::string &titleid, const std::string &bin, const std::string &app_ver, uint32_t nid);
+bool read_patch_build(const fs::path &patch_dir, const std::string &titleid, std::string &bin, std::string &app_ver, uint32_t &nid);

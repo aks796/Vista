@@ -663,6 +663,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
         const std::string bin = "app0:" + emuenv.self_path;
         Patches patches = get_patches(emuenv.patch_path, emuenv.io.title_id, bin);
         const Patches xml_patches = get_xml_patches(emuenv.patch_path, emuenv.io.title_id, bin, emuenv.app_info.app_version, module_nid);
+        record_patch_build(emuenv.patch_path, emuenv.io.title_id, bin, emuenv.app_info.app_version, module_nid);
         patches.insert(patches.end(), xml_patches.begin(), xml_patches.end());
         if (!patches.empty())
             do_patches(emuenv.mem, patches, module->info);
