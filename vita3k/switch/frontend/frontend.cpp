@@ -154,6 +154,8 @@ constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
 constexpr const char *VISTA_KOFI = "ko-fi.com/aks796";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
+// The firmware's Welcome Park app: kept beside Settings and Store at the top.
+constexpr const char *WELCOME_PARK_APP = "NPXS10007";
 
 float clamp01(float t) { return std::clamp(t, 0.f, 1.f); }
 float ease_out(float t) {
@@ -262,6 +264,10 @@ public:
             if (app.own_title.empty())
                 app.own_title = app.title;
         std::stable_sort(m_apps.begin(), m_apps.end(), [](const AppInfo &a, const AppInfo &b) {
+            const bool a_sys = a.title_id == WELCOME_PARK_APP;
+            const bool b_sys = b.title_id == WELCOME_PARK_APP;
+            if (a_sys != b_sys)
+                return a_sys;
             return lowercase(a.title) < lowercase(b.title);
         });
         // The Settings app comes first, as on the Vita's first page.

@@ -50,9 +50,21 @@ void Frontend::load_home() {
             m_home.push_back(app);
         }
     }
-    for (int i = 0; i < apps; i++)
-        if (!placed[i])
+    for (int i = 0; i < apps; i++) {
+        if (placed[i])
+            continue;
+        if (m_apps[i].title_id == WELCOME_PARK_APP) {
+            int pos = 0;
+            for (int k = 0; k < static_cast<int>(m_home.size()); k++) {
+                const AppInfo &item = m_apps[m_home[k]];
+                if (item.settings_app || item.store_app)
+                    pos = k + 1;
+            }
+            m_home.insert(m_home.begin() + pos, i);
+        } else {
             m_home.push_back(i);
+        }
+    }
 }
 
 void Frontend::save_home() {
