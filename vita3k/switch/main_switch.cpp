@@ -1912,6 +1912,9 @@ private:
             if (seen_paths.insert(p.string()).second)
                 dumps.push_back(p);
         };
+        const auto is_welcome_park_licence = [](const std::string &content_id) {
+            return content_id.size() >= 16 && content_id.substr(7, 9) == "NPXS10007";
+        };
         const std::vector<std::string> scan_folders = switch_scan_folders();
         for (const std::string &dir : scan_folders) {
             if (scan_cancelled())
@@ -1931,8 +1934,11 @@ private:
                     if (name.starts_with("._"))
                         continue;
                     if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
-                        if (const std::string id = licence_content_id(path); !id.empty())
+                        if (const std::string id = licence_content_id(path); !id.empty()) {
                             licences.insert(id);
+                            if (is_welcome_park_licence(id))
+                                add_file_unique(path);
+                        }
                         continue;
                     }
                     if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
@@ -1962,8 +1968,11 @@ private:
                             add_file_unique(inner->path());
                             packaged = true;
                         } else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
-                            if (const std::string id = licence_content_id(inner->path()); !id.empty())
+                            if (const std::string id = licence_content_id(inner->path()); !id.empty()) {
                                 licences.insert(id);
+                                if (is_welcome_park_licence(id))
+                                    add_file_unique(inner->path());
+                            }
                         }
                     }
                     if (!packaged && !dump_content(it->path(), 3, &m_stop, &m_abort_scan).empty())
@@ -2008,8 +2017,13 @@ private:
                         if (name.starts_with("._"))
                             continue;
                         if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
-                            if (const std::string id = licence_content_id(p); !id.empty())
+                            if (const std::string id = licence_content_id(p); !id.empty()) {
                                 licences.insert(id);
+                                if (is_welcome_park_licence(id)) {
+                                    add_file_unique(p);
+                                    found_items++;
+                                }
+                            }
                         } else if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
                             || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx") {
                             add_file_unique(p);
@@ -2053,6 +2067,32 @@ private:
                 item.kind = "System";
                 item.title = "Shader compiler";
                 item.note = "For vitaGL homebrew";
+            } else if (extension == ".bin" || extension == ".rif") {
+                item.kind = "App";
+                item.title = "Welcome Park";
+                item.title_id = "NPXS10007";
+                std::error_code wp_ec;
+                const fs::path pd0_sfo = m_emuenv.vita_fs_path / "pd0/app/NPXS10007/sce_sys/param.sfo";
+                const bool has_firmware = fs::is_regular_file(pd0_sfo, wp_ec) && !wp_ec;
+                if (has_firmware) {
+                    vfs::FileBuffer param;
+                    sfo::SfoAppInfo info;
+                    if (fs_utils::read_data(pd0_sfo, param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang)) {
+                        if (!info.app_title.empty())
+                            item.title = info.app_title;
+                        item.version = info.app_version;
+                    }
+                }
+                item.icon = installed_icon("NPXS10007");
+                const std::string id = licence_content_id(path);
+                const bool has_license = !id.empty()
+                    && fs::is_regular_file(m_emuenv.vita_fs_path / "ux0/license/NPXS10007" / (id + ".rif"), wp_ec) && !wp_ec;
+                if (app_installed("NPXS10007") && has_license)
+                    item.note = "Installed already";
+                else if (has_firmware)
+                    item.note = "From PS Vita firmware (work.bin)";
+                else
+                    item.note = "Install PS Vita firmware to unlock";
             } else {
                 item.kind = extension == ".vpk" ? "Homebrew" : "Archive";
                 if (extension != ".7z")
@@ -2905,12 +2945,22 @@ private:
                 dirs.push_back(std::move(e));
             } else if (it->is_regular_file(kind_ec) && !kind_ec) {
                 const std::string ext = to_lower(p.extension().string());
+                std::string kind;
+                std::string detail;
                 if (low == "work.bin" || ext == ".rif") {
                     has_license_here = true;
-                    continue;
-                }
-                std::string kind;
-                if (ext == ".pkg")
+                    std::ifstream lic(p, std::ios::binary);
+                    char head[0x40] = {};
+                    if (lic.read(head, sizeof(head))) {
+                        const std::string cid(head + 0x10, strnlen(head + 0x10, 0x30));
+                        if (cid.size() >= 16 && cid.substr(7, 9) == "NPXS10007") {
+                            kind = "RIF";
+                            detail = "Welcome Park license";
+                        }
+                    }
+                    if (kind.empty())
+                        continue;
+                } else if (ext == ".pkg")
                     kind = "PKG";
                 else if (ext == ".vpk")
                     kind = "VPK";
@@ -2936,7 +2986,9 @@ private:
                 e.size = fs::file_size(p, sz_ec);
                 if (sz_ec)
                     e.size = 0;
-                if (kind == "PUP")
+                if (!detail.empty())
+                    e.detail = std::move(detail);
+                else if (kind == "PUP")
                     e.detail = "PS Vita system software";
                 else if (kind == "SYS")
                     e.detail = "Shader compiler";
