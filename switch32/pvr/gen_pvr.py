@@ -132,7 +132,8 @@ def wrapper(name, ret, params):
     else:
         export_ret = "int32_t" if ret_c in ("int",) else "uint32_t"
         body = f"return static_cast<{export_ret}>(fn({call}));"
-        missing = "pvr_gl_missing(export_name);\n        return 0;"
+        fallback = "-1" if name in ("glGetAttribLocation", "glGetUniformLocation") else "0"
+        missing = f"pvr_gl_missing(export_name);\n        return {fallback};"
     sig = f"EXPORT({export_ret}, {name}{', ' + export_args if export_args else ''})"
     return (f"{sig} {{\n"
             f"    using Fn = {ret_c} (*)({host_types});\n"
