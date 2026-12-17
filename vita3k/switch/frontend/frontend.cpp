@@ -2891,10 +2891,21 @@ std::vector<int> Frontend::shown_settings() const {
     if (m_settings.page < 0 || m_settings.page >= static_cast<int>(m_settings.scope.pages.size()))
         return shown;
     const std::vector<Setting> &settings = m_settings.scope.pages[m_settings.page].settings;
+    auto is_visible = [&](auto &&self, size_t index, int depth) -> bool {
+        if (depth > 8)
+            return false;
+        const Setting &cur = settings[index];
+        if (cur.shown_with.empty())
+            return true;
+        const auto with = std::find_if(settings.begin(), settings.end(), [&](const Setting &s) { return s.key == cur.shown_with; });
+        if (with == settings.end())
+            return true;
+        if (!self(self, static_cast<size_t>(with - settings.begin()), depth + 1))
+            return false;
+        return cur.shown_with_value.empty() ? switch_on(*with) : has_value(*with, cur.shown_with_value);
+    };
     for (size_t i = 0; i < settings.size(); i++) {
-        const auto with = std::find_if(settings.begin(), settings.end(), [&](const Setting &s) { return s.key == settings[i].shown_with; });
-        if (settings[i].shown_with.empty() || with == settings.end()
-            || (settings[i].shown_with_value.empty() ? switch_on(*with) : has_value(*with, settings[i].shown_with_value)))
+        if (is_visible(is_visible, i, 0))
             shown.push_back(static_cast<int>(i));
     }
     return shown;
@@ -3072,6 +3083,8 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
                 show_dialog(setting->locked);
                 return;
             }
+            if (setting->status)
+                return;
             if (is_switch(*setting)) {
                 choose(setting->value == 1 ? 0 : 1);
                 if (m_host.sounds_enabled())
@@ -5090,7 +5103,7 @@ void Frontend::draw_settings() {
         const float mid = y + ROW_H * 0.5f;
         std::string label, value;
         int toggle = -1; // an off/on setting: 0 off, 1 on
-        bool differs = false, arrow = false, locked = false;
+        bool differs = false, arrow = false, locked = false, status = false;
         int badge = 0;
         if (m_settings.level == 0) {
             if (game && i == 0) {
@@ -5111,11 +5124,12 @@ void Frontend::draw_settings() {
             const Setting &setting = pages[m_settings.page].settings[shown[i]];
             label = setting.label;
             locked = !setting.locked.empty();
+            status = setting.status;
             if (is_switch(setting))
                 toggle = switch_on(setting) ? 1 : 0;
             else if (!setting.choices.empty())
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
-            differs = game && !locked && setting.global >= 0 && setting.value != setting.global;
+            differs = game && !locked && !status && setting.global >= 0 && setting.value != setting.global;
         }
         const bool selected = i == m_settings.row && !picker.open;
         if (selected)
@@ -5125,7 +5139,7 @@ void Frontend::draw_settings() {
         if (differs)
             m_gfx.rounded_rect(Rect::centered(CARD_X + 30.f, mid, 7.f, 7.f), 3.5f, accent().color);
         m_fonts.draw(label, CARD_X + 44.f, mid + m_fonts.cap_height(label_size) * 0.5f, label_size,
-            locked ? Color{ 1, 1, 1, 0.35f } : selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
+            (locked && !status) ? Color{ 1, 1, 1, 0.35f } : selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
         const float right = CARD_X + CARD_W - 36.f;
         if (toggle >= 0) {
             // Off or on: a switch, lit with the accent when on.
@@ -5145,9 +5159,13 @@ void Frontend::draw_settings() {
                                selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM, Align::right, false, CARD_W * 0.38f) + 14.f;
             if (badge > 0)
                 draw_count_badge(badge, value_x - 12.f, mid, 1.f);
-        } else if (!value.empty())
+        } else if (!value.empty()) {
+            Color value_color = differs ? accent().light : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM);
+            if (status)
+                value_color = value == "Installed" ? Color{ 0.47f, 0.86f, 0.47f, 1.f } : Color{ 0.92f, 0.49f, 0.45f, 1.f };
             m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
-                differs ? accent().light : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM), Align::right, differs, CARD_W * 0.38f);
+                value_color, Align::right, differs, CARD_W * 0.38f);
+        }
     }
     m_gfx.set_clip(nullptr);
     const float content = rows * ROW_H;

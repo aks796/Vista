@@ -47,6 +47,7 @@
 #include <overlay/pause_overlay.h>
 #include <overlay/words.h>
 #include <renderer/functions.h>
+#include <renderer/lsfg_config.h>
 #include <renderer/lsfg_file.h>
 #include <renderer/shaders.h>
 #include <renderer/vulkan/lsfg.h>
@@ -863,7 +864,16 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "stretch_the_display_area") return bool_text(cc.stretch_the_display_area);
     if (key == "v-sync") return bool_text(cc.v_sync);
     if (key == "switch-lsfg-enabled") return bool_text(cc.switch_lsfg_enabled);
+    if (key == "switch-lsfg-mode") return cc.switch_lsfg_mode;
+    if (key == "switch-lsfg-multiplier") return std::to_string(cc.switch_lsfg_multiplier);
+    if (key == "switch-lsfg-target-fps") return std::to_string(cc.switch_lsfg_target_fps);
     if (key == "switch-lsfg-flow-scale") return fmt::format("{}", cc.switch_lsfg_flow_scale);
+    if (key == "switch-lsfg-performance") return bool_text(cc.switch_lsfg_performance);
+    if (key == "switch-lsfg-fp16") return bool_text(cc.switch_lsfg_fp16);
+    if (key == "switch-lsfg-120hz") return bool_text(cc.switch_lsfg_120hz);
+    if (key == "switch-mako-scaler") return bool_text(cc.switch_mako_scaler);
+    if (key == "switch-mako-sharpness") return std::to_string(cc.switch_mako_sharpness);
+    if (key == "switch-mako-smaa") return bool_text(cc.switch_mako_smaa);
     if (key == "anisotropic-filtering") return std::to_string(cc.anisotropic_filtering);
     if (key == "disable-surface-sync") return bool_text(cc.disable_surface_sync);
     if (key == "surface-sync-max-pixels") return std::to_string(cc.surface_sync_max_pixels);
@@ -899,7 +909,16 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "stretch_the_display_area") cc.stretch_the_display_area = text_bool(v);
     else if (key == "v-sync") cc.v_sync = text_bool(v);
     else if (key == "switch-lsfg-enabled") cc.switch_lsfg_enabled = text_bool(v);
+    else if (key == "switch-lsfg-mode") cc.switch_lsfg_mode = v == "fixed" ? "fixed" : "adaptive";
+    else if (key == "switch-lsfg-multiplier") cc.switch_lsfg_multiplier = std::clamp(std::atoi(v.c_str()), 2, 4);
+    else if (key == "switch-lsfg-target-fps") cc.switch_lsfg_target_fps = std::max(0, std::atoi(v.c_str()));
     else if (key == "switch-lsfg-flow-scale") cc.switch_lsfg_flow_scale = std::strtof(v.c_str(), nullptr);
+    else if (key == "switch-lsfg-performance") cc.switch_lsfg_performance = text_bool(v);
+    else if (key == "switch-lsfg-fp16") cc.switch_lsfg_fp16 = text_bool(v);
+    else if (key == "switch-lsfg-120hz") cc.switch_lsfg_120hz = text_bool(v);
+    else if (key == "switch-mako-scaler") cc.switch_mako_scaler = text_bool(v);
+    else if (key == "switch-mako-sharpness") cc.switch_mako_sharpness = std::clamp(std::atoi(v.c_str()), 0, 100);
+    else if (key == "switch-mako-smaa") cc.switch_mako_smaa = text_bool(v);
     else if (key == "anisotropic-filtering") cc.anisotropic_filtering = std::atoi(v.c_str());
     else if (key == "disable-surface-sync") cc.disable_surface_sync = text_bool(v);
     else if (key == "surface-sync-max-pixels") cc.surface_sync_max_pixels = std::atoi(v.c_str());
@@ -3817,10 +3836,11 @@ public:
             LOG_INFO("Home screen: {}'s settings opened ({}): swap A/B {}, swap L/R with ZL/ZR {}", title_id,
                 out.own ? "its own, config/config_" + app_path + ".xml" : "the global ones", values.switch_swap_ab, values.switch_swap_shoulders);
         out.pages = vfe::settings_template(game);
-        if (!renderer::vulkan::lsfg::is_dll_installed()) {
+        const bool lsfg_installed = renderer::lsfg_file::is_installed();
+        if (!lsfg_installed) {
             for (vfe::SettingsPage &page : out.pages)
                 for (vfe::Setting &setting : page.settings)
-                    if (setting.key == "switch-lsfg-enabled")
+                    if (setting.key == "switch-lsfg-enabled" || setting.key == "lsfg-dll")
                         setting.locked = "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card \u203A config/lsfg.";
         }
         if (!game) {
@@ -3830,6 +3850,11 @@ public:
         add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
+                if (setting.status) {
+                    if (setting.key == "lsfg-dll")
+                        setting.value = lsfg_installed ? 1 : 0;
+                    continue;
+                }
                 if (setting.text) {
                     // The PSN online ID is the Vita user's name.
                     if (setting.key == "psn-online-id")
@@ -3863,7 +3888,7 @@ public:
         Config::CurrentConfig values = global_current(m_emuenv);
         for (const vfe::SettingsPage &page : scope.pages)
             for (const vfe::Setting &setting : page.settings) {
-                if (setting.choices.empty())
+                if (setting.status || setting.choices.empty())
                     continue;
                 const std::string &value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].value;
                 if (!set_current_value(values, setting.key, value) && !game)
@@ -6098,6 +6123,20 @@ enum LiveSetting {
     LIVE_SURFACE_SYNC_COVERS,
     LIVE_SCREEN_FILTER,
     LIVE_FSR_SHARPNESS,
+    LIVE_MAKO_SCALER,
+    LIVE_MAKO_SHARPNESS,
+    LIVE_MAKO_SMAA,
+    LIVE_LSFG_ENABLED,
+    LIVE_LSFG_DLL,
+    LIVE_LSFG_MODE,
+    LIVE_LSFG_MULTIPLIER,
+    LIVE_LSFG_TARGET_FPS,
+    LIVE_LSFG_FLOW,
+    LIVE_LSFG_PERFORMANCE,
+#ifdef __SWITCH2__
+    LIVE_LSFG_FP16,
+    LIVE_LSFG_120HZ,
+#endif
     LIVE_STRETCH,
     LIVE_VSYNC,
     LIVE_VBLANK_RATE,
@@ -6136,13 +6175,45 @@ static const char *on_off(bool value) {
     return value ? "On" : "Off";
 }
 
+static bool switch_lsfg_available(const EmuEnvState &emuenv);
+static bool switch_lsfg_enabled(const EmuEnvState &emuenv);
+static bool switch_request_lsfg(const EmuEnvState &emuenv, bool enabled);
+
+static bool switch_lsfg_prepared(const EmuEnvState &emuenv) {
+    if (emuenv.backend_renderer == renderer::Backend::Deko3D)
+        return renderer::deko3d::lsfg::is_session_prepared();
+    return emuenv.backend_renderer == renderer::Backend::Vulkan && renderer::vulkan::lsfg::is_session_prepared();
+}
+
 // The settings in the list, in order: those of something that is off are left out.
 static std::vector<int> shown_live_settings(const EmuEnvState &emuenv) {
     std::vector<int> shown;
+    const auto &cc = emuenv.cfg.current_config;
+    const bool mako_backend = emuenv.backend_renderer == renderer::Backend::Deko3D || emuenv.backend_renderer == renderer::Backend::Vulkan;
+    const bool lsfg_ready = mako_backend && switch_lsfg_prepared(emuenv);
+    const bool lsfg_fixed = cc.switch_lsfg_mode == "fixed";
     for (int setting = 0; setting < LIVE_SETTING_COUNT; setting++) {
-        if (setting == LIVE_FSR_SHARPNESS && emuenv.cfg.current_config.screen_filter != "FSR")
+        if (setting == LIVE_FSR_SHARPNESS && cc.screen_filter != "FSR")
             continue;
-        if (setting == LIVE_SURFACE_SYNC_COVERS && emuenv.cfg.current_config.disable_surface_sync)
+        if ((setting == LIVE_MAKO_SCALER || setting == LIVE_MAKO_SHARPNESS || setting == LIVE_MAKO_SMAA
+                || setting == LIVE_LSFG_ENABLED || setting == LIVE_LSFG_DLL)
+            && !mako_backend)
+            continue;
+        if (setting == LIVE_MAKO_SHARPNESS && !cc.switch_mako_scaler)
+            continue;
+        if ((setting == LIVE_LSFG_MODE || setting == LIVE_LSFG_MULTIPLIER || setting == LIVE_LSFG_TARGET_FPS
+                || setting == LIVE_LSFG_FLOW || setting == LIVE_LSFG_PERFORMANCE
+#ifdef __SWITCH2__
+                || setting == LIVE_LSFG_FP16 || setting == LIVE_LSFG_120HZ
+#endif
+                )
+            && !lsfg_ready)
+            continue;
+        if (setting == LIVE_LSFG_MULTIPLIER && !lsfg_fixed)
+            continue;
+        if (setting == LIVE_LSFG_TARGET_FPS && lsfg_fixed)
+            continue;
+        if (setting == LIVE_SURFACE_SYNC_COVERS && cc.disable_surface_sync)
             continue;
         if ((setting == LIVE_PERF_DETAIL || setting == LIVE_PERF_POSITION) && !emuenv.cfg.performance_overlay)
             continue;
@@ -6173,6 +6244,46 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_SCREEN_FILTER].value = cc.screen_filter.empty() ? "None" : cc.screen_filter;
     rows[LIVE_FSR_SHARPNESS].primary = "FSR sharpness";
     rows[LIVE_FSR_SHARPNESS].value = fmt::format("{:.1f}", cc.fsr_sharpness);
+    rows[LIVE_MAKO_SCALER].primary = "MAKO Scaler";
+    rows[LIVE_MAKO_SCALER].value = on_off(cc.switch_mako_scaler);
+    rows[LIVE_MAKO_SHARPNESS].primary = "MAKO sharpness";
+    rows[LIVE_MAKO_SHARPNESS].value = fmt::format("{}%", std::clamp(cc.switch_mako_sharpness, 0, 100));
+    rows[LIVE_MAKO_SMAA].primary = "MAKO SMAA";
+    rows[LIVE_MAKO_SMAA].value = on_off(cc.switch_mako_smaa);
+    const bool dll_installed = renderer::lsfg_file::is_installed();
+    rows[LIVE_LSFG_ENABLED].primary = "LSFG";
+    if (switch_lsfg_available(emuenv)) {
+        rows[LIVE_LSFG_ENABLED].value = on_off(switch_lsfg_enabled(emuenv));
+    } else if (emuenv.backend_renderer == renderer::Backend::Deko3D && renderer::deko3d::lsfg::is_preparing()) {
+        rows[LIVE_LSFG_ENABLED].value = "Preparing...";
+        rows[LIVE_LSFG_ENABLED].adjustable = false;
+        rows[LIVE_LSFG_ENABLED].dimmed = true;
+    } else {
+        rows[LIVE_LSFG_ENABLED].value = dll_installed ? "Off (restart)" : "Missing DLL";
+        rows[LIVE_LSFG_ENABLED].adjustable = false;
+        rows[LIVE_LSFG_ENABLED].dimmed = true;
+    }
+    rows[LIVE_LSFG_DLL].primary = "Lossless.dll";
+    rows[LIVE_LSFG_DLL].value = dll_installed ? "Installed" : "Missing";
+    rows[LIVE_LSFG_DLL].adjustable = false;
+    rows[LIVE_LSFG_DLL].dimmed = !dll_installed;
+    rows[LIVE_LSFG_MODE].primary = "Mode";
+    rows[LIVE_LSFG_MODE].value = cc.switch_lsfg_mode == "fixed" ? "Fixed" : "Adaptive";
+    rows[LIVE_LSFG_MULTIPLIER].primary = "Multiplier";
+    rows[LIVE_LSFG_MULTIPLIER].value = fmt::format("{}x", std::clamp(cc.switch_lsfg_multiplier, 2, 4));
+    rows[LIVE_LSFG_TARGET_FPS].primary = "Adaptive target";
+    rows[LIVE_LSFG_TARGET_FPS].value = cc.switch_lsfg_target_fps <= 0 ? "Auto" : fmt::format("{} FPS", cc.switch_lsfg_target_fps);
+    rows[LIVE_LSFG_FLOW].primary = "Flow resolution";
+    rows[LIVE_LSFG_FLOW].value = cc.switch_lsfg_flow_scale >= 1.0f ? "100%" : cc.switch_lsfg_flow_scale >= 0.5f ? "50%"
+                                                                                                                : "25%";
+    rows[LIVE_LSFG_PERFORMANCE].primary = "Performance mode";
+    rows[LIVE_LSFG_PERFORMANCE].value = on_off(cc.switch_lsfg_performance);
+#ifdef __SWITCH2__
+    rows[LIVE_LSFG_FP16].primary = "Half-precision FP16";
+    rows[LIVE_LSFG_FP16].value = on_off(cc.switch_lsfg_fp16);
+    rows[LIVE_LSFG_120HZ].primary = "120 Hz Docked Mode";
+    rows[LIVE_LSFG_120HZ].value = on_off(cc.switch_lsfg_120hz);
+#endif
     rows[LIVE_VSYNC].primary = "VSync";
     rows[LIVE_VSYNC].value = on_off(cc.v_sync);
     rows[LIVE_STRETCH].primary = "Stretch to screen";
@@ -6265,6 +6376,83 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int setting, int direction)
         if (renderer)
             renderer->set_fsr_sharpness(cc.fsr_sharpness);
         break;
+    case LIVE_MAKO_SCALER:
+        cc.switch_mako_scaler = !cc.switch_mako_scaler;
+        if (renderer) {
+            renderer->set_mako_scaler(cc.switch_mako_scaler);
+            renderer->async_flip_requested.store(true, std::memory_order_release);
+        }
+        break;
+    case LIVE_MAKO_SHARPNESS:
+        cc.switch_mako_sharpness = std::clamp(cc.switch_mako_sharpness + direction * 5, 0, 100);
+        if (renderer) {
+            renderer->set_mako_sharpness(cc.switch_mako_sharpness);
+            renderer->async_flip_requested.store(true, std::memory_order_release);
+        }
+        break;
+    case LIVE_MAKO_SMAA:
+        cc.switch_mako_smaa = !cc.switch_mako_smaa;
+        if (renderer) {
+            renderer->set_mako_smaa(cc.switch_mako_smaa);
+            renderer->async_flip_requested.store(true, std::memory_order_release);
+        }
+        break;
+    case LIVE_LSFG_ENABLED: {
+        if (!switch_lsfg_available(emuenv))
+            return false;
+        const bool on = !switch_lsfg_enabled(emuenv);
+        if (!switch_request_lsfg(emuenv, on))
+            return false;
+        cc.switch_lsfg_enabled = on;
+        break;
+    }
+    case LIVE_LSFG_DLL:
+        return false;
+    case LIVE_LSFG_MODE:
+        cc.switch_lsfg_mode = cc.switch_lsfg_mode == "fixed" ? "adaptive" : "fixed";
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+    case LIVE_LSFG_MULTIPLIER:
+        cc.switch_lsfg_multiplier = cycle(std::clamp(cc.switch_lsfg_multiplier, 2, 4) - 2, 3) + 2;
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+    case LIVE_LSFG_TARGET_FPS: {
+#ifdef __SWITCH2__
+        static constexpr int targets[] = { 0, 50, 60, 90, 120 };
+#else
+        static constexpr int targets[] = { 0, 50, 60 };
+#endif
+        constexpr int count = static_cast<int>(sizeof(targets) / sizeof(targets[0]));
+        int current = 0;
+        for (int i = 0; i < count; i++)
+            if (cc.switch_lsfg_target_fps == targets[i])
+                current = i;
+        cc.switch_lsfg_target_fps = targets[cycle(current, count)];
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+    }
+    case LIVE_LSFG_FLOW: {
+        static constexpr float flows[] = { 0.25f, 0.5f, 1.0f };
+        const int current = cc.switch_lsfg_flow_scale >= 1.0f ? 2 : cc.switch_lsfg_flow_scale >= 0.5f ? 1
+                                                                                                      : 0;
+        cc.switch_lsfg_flow_scale = flows[cycle(current, 3)];
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+    }
+    case LIVE_LSFG_PERFORMANCE:
+        cc.switch_lsfg_performance = !cc.switch_lsfg_performance;
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+#ifdef __SWITCH2__
+    case LIVE_LSFG_FP16:
+        cc.switch_lsfg_fp16 = !cc.switch_lsfg_fp16;
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+    case LIVE_LSFG_120HZ:
+        cc.switch_lsfg_120hz = !cc.switch_lsfg_120hz;
+        renderer::lsfg_config::set_from_config(cc);
+        break;
+#endif
     case LIVE_VSYNC:
         cc.v_sync = !cc.v_sync;
         if (renderer)
@@ -7423,9 +7611,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 };
                 const auto refresh_settings_rows = [&] {
                     if (quick_menu_overlay) {
+                        auto rows = build_live_setting_rows(*emuenv, virtual_mouse.enabled);
+                        quick_menu_list_selection = rows.empty() ? 0 : std::clamp(quick_menu_list_selection, 0, static_cast<int>(rows.size()) - 1);
                         quick_menu_overlay->set_list("Settings",
                             overlay::words("Changes are saved for this game."),
-                            build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection,
+                            std::move(rows), quick_menu_list_selection,
                             { { "A", "change" }, { "B", "back" } });
                     }
                 };
@@ -7823,6 +8013,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             if (changed) {
                                 const bool global = setting == LIVE_PERF_OVERLAY || setting == LIVE_PERF_DETAIL || setting == LIVE_PERF_POSITION;
                                 (global ? live_global_dirty : live_settings_dirty) = true;
+                                if (setting == LIVE_LSFG_ENABLED && quick_menu_overlay)
+                                    quick_menu_overlay->set_switch_menu_lsfg(
+                                        switch_lsfg_available(*emuenv), switch_lsfg_enabled(*emuenv));
                             }
                             menu_sound(changed ? vfe::Sound::select : vfe::Sound::edge);
                         }

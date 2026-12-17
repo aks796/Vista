@@ -110,6 +110,7 @@ struct Setting {
     bool text = false;
     bool secret = false; // shown as dots and its last few letters (an API key)
     bool action = false; // A does something (no choices to pick from)
+    bool status = false; // read-only status indicator (no picker, not saved)
     int max_length = 16;
     std::string locked; // why it cannot be turned on now: it is off and greyed, and A says this
     std::string shown_with; // only there while this off/on setting of its page is on

@@ -74,6 +74,7 @@ static const char *CONFIG_YML  = "sdmc:/switch/vita3k/config.yml";   // emulator
 static const char *CACHE_DIR   = "sdmc:/switch/vita3k/cache";
 static const char *INSTALL_DIR = "sdmc:/switch/vita3k/install";
 static const char *LSFG_DIR    = "sdmc:/switch/vita3k/lsfg";
+static const char *LSFG_SHARED_DLL_FILE = "sdmc:/config/lsfg/Lossless.dll";
 static const char *LSFG_DLL_FILE = "sdmc:/switch/vita3k/lsfg/Lossless.dll";
 static const char *EMU_HOST_DIR= "sdmc:/switch/vita3k/.emu";
 #ifdef __SWITCH2__
@@ -244,7 +245,7 @@ static bool lsfgDllInstalled() {
   static Uint32 checked=0;
   const Uint32 now=SDL_GetTicks();
   if(!checked||now-checked>=1000){
-    installed=regularFileExists(LSFG_DLL_FILE);
+    installed=regularFileExists(LSFG_SHARED_DLL_FILE)||regularFileExists(LSFG_DLL_FILE);
     checked=now?now:1;
   }
   return installed;
@@ -405,6 +406,14 @@ static const Choice C_launcherLanguage[] = { {"System","system"}, {"English","en
   {"Português","pt"}, {"简体中文","zh-Hans"}, {"繁體中文","zh-Hant"} };
 static const Choice C_gridColumns[] = { {"3","3"}, {"4","4"}, {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"} };
 static const Choice C_gridRows[] = { {"1","1"}, {"2","2"}, {"3","3"} };
+static const Choice C_lsfgMode[] = { {"Adaptive","adaptive"}, {"Fixed","fixed"} };
+static const Choice C_lsfgMult[] = { {"2x","2"}, {"3x","3"}, {"4x","4"} };
+static const Choice C_lsfgTarget[] = {
+  {"Auto","0"}, {"50 FPS","50"}, {"60 FPS","60"},
+#ifdef __SWITCH2__
+  {"90 FPS","90"}, {"120 FPS","120"},
+#endif
+};
 static const Choice C_lsfgFlow[] = { {"Quarter","0.25"}, {"Half","0.5"}, {"Full","1"} };
 #ifdef __SWITCH2__
 #define LSFG_DEFAULT_FLOW "0.5"
@@ -432,16 +441,28 @@ static const Choice C_perfpos[] = {
 enum { SCR_FRAMEGEN, SCR_EMULATION, SCR_GRAPHICS, SCR_AUDIO, SCR_SYSTEM, SCR_NETWORK, SCR_CONTROLLER, SCR_TOUCH, SCR_COUNT };
 
 static const Opt S_framegen[] = {
-  O_CHOICE("LSFG 2x", "switch-lsfg-enabled", C_bool, "false"),
+  O_CHOICE("LSFG", "switch-lsfg-enabled", C_bool, "false"),
+  O_STATUS("Lossless.dll", "lsfg-dll"),
+  O_CHOICEG("Mode", "switch-lsfg-mode", C_lsfgMode,
+            "adaptive", "switch-lsfg-enabled", "false"),
+  O_CHOICEG("Multiplier", "switch-lsfg-multiplier", C_lsfgMult,
+            "2", "switch-lsfg-enabled", "false"),
+  O_CHOICEG("Adaptive target", "switch-lsfg-target-fps", C_lsfgTarget,
+            "0", "switch-lsfg-enabled", "false"),
   O_CHOICEG("Flow resolution", "switch-lsfg-flow-scale", C_lsfgFlow,
             LSFG_DEFAULT_FLOW, "switch-lsfg-enabled", "false"),
   O_CHOICEG("Performance mode", "switch-lsfg-performance", C_bool,
             "true", "switch-lsfg-enabled", "false"),
 #ifdef __SWITCH2__
+  O_CHOICEG("Half-precision FP16", "switch-lsfg-fp16", C_bool,
+            "false", "switch-lsfg-enabled", "false"),
   O_CHOICEG("120 Hz Docked Mode", "switch-lsfg-120hz", C_bool,
             "false", "switch-lsfg-enabled", "false"),
 #endif
-  O_STATUS("Lossless.dll", "lsfg-dll"),
+  O_CHOICE("MAKO Scaler", "switch-mako-scaler", C_bool, "false"),
+  O_RANGEG("MAKO sharpness", "switch-mako-sharpness", 0, 100, 5,
+           "50", "switch-mako-scaler", "false"),
+  O_CHOICE("MAKO SMAA", "switch-mako-smaa", C_bool, "false"),
 };
 
 // Emulation: module loading plus CPU execution (-> config.yml). The module list
@@ -592,7 +613,7 @@ static std::vector<KV> buildEffectiveSettings(const std::string &gameKey) {
   for (int s = 0; s < SCR_COUNT; s++)
     for (int i = 0; i < g_screens[s].n; i++) {
       const Opt &o = g_screens[s].opts[i];
-      if (!o.key) continue;
+      if (!o.key || o.type == OT_STATUS) continue;
 #ifdef __SWITCH2__
       if (strcmp(o.key,CPU_BOOST_KEY)==0 || strcmp(o.key,GAMESHARE_PLAYER_KEY)==0) continue;
 #endif
@@ -603,8 +624,10 @@ static std::vector<KV> buildEffectiveSettings(const std::string &gameKey) {
     }
   const auto backend = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "backend-renderer"; });
   if (backend != out.end() && backend->v != "Vulkan" && backend->v != "Deko3D") {
-    const auto lsfg = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "switch-lsfg-enabled"; });
-    if (lsfg != out.end()) lsfg->v = "false";
+    for (const char *k : { "switch-lsfg-enabled", "switch-mako-scaler", "switch-mako-smaa" }) {
+      const auto it = std::find_if(out.begin(), out.end(), [k](const KV &e){ return e.k == k; });
+      if (it != out.end()) it->v = "false";
+    }
     const auto filter = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "screen-filter"; });
     if (filter != out.end() && filter->v != "Bilinear" && filter->v != "FXAA")
       filter->v = "Bilinear";
@@ -2741,7 +2764,7 @@ static bool isVulkanOnlyOption(const Opt &o) {
   return !strcmp(o.key,"memory-mapping") || !strcmp(o.key,"high-accuracy") ||
          !strcmp(o.key,"force-full-precision") ||
          !strcmp(o.key,"async-pipeline-compilation") || !strcmp(o.key,"fsr-sharpness") ||
-         !strncmp(o.key,"switch-lsfg-",12);
+         !strncmp(o.key,"switch-lsfg-",12) || !strncmp(o.key,"switch-mako-",12);
 }
 // Deko3D has the options and screen filters of Vulkan
 static bool hasVulkanOptions() {
@@ -2766,6 +2789,10 @@ static bool optEnabled(const Opt &o) {
   if(o.type!=OT_STATUS && isUnavailableVulkanOption(o)) return false;
   if(o.type!=OT_STATUS && o.key && !strncmp(o.key,"switch-lsfg-",12) &&
      !lsfgDllInstalled()) return false;
+  if(o.key && !strncmp(o.key,"switch-lsfg-",12) && strcmp(o.key,"switch-lsfg-enabled") &&
+     strcmp(iniGet("switch-lsfg-enabled","false"),"true")) return false;
+  if(o.key && !strcmp(o.key,"switch-mako-sharpness") &&
+     strcmp(iniGet("switch-mako-scaler","false"),"true")) return false;
   return !o.gateKey || strcmp(iniGet(o.gateKey, ""), o.gateOff) != 0;
 }
 static void optValue(const Opt &o, char *out, int n) {
@@ -2786,7 +2813,10 @@ static void optValue(const Opt &o, char *out, int n) {
   if (o.type==OT_CHOICE){ int i=choiceIdx(o); const char *raw=i>=0?optChoices(o)[i].label:iniGet(o.key,o.def);
     const std::string_view shown=i>=0?LauncherLocalization::Translate(raw):std::string_view(raw);
     snprintf(out,n,"%s",shown.data()); }
-  else if (o.type==OT_RANGE){ snprintf(out,n,"%s", iniGet(o.key,o.def)); }
+  else if (o.type==OT_RANGE){
+    if(o.key && !strcmp(o.key,"switch-mako-sharpness")) snprintf(out,n,"%s%%", iniGet(o.key,o.def));
+    else snprintf(out,n,"%s", iniGet(o.key,o.def));
+  }
   else if (o.type==OT_TEXT){
     const char *v=iniGet(o.key,o.def);
     if(!strcmp(o.key,"switch-touch-bindings")){
@@ -2869,12 +2899,20 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"cpu-cores","Performance","How many of the console's four CPU cores this session may use. Four is correct: the emulator keeps vblank, audio and rendering on the fourth core so all three others stay free for the emulated Vita. Three means the launcher was started without a shortcut, and that work has to share the game's cores. Create a shortcut from the installer to get the fourth."},
 #endif
   {"file-loading-delay","Compatibility","Adds a delay to file reads for games that depend on storage timing. 0 ms disables it."},
-  {"switch-lsfg-enabled","Frame generation","Prepares LSFG 2x support for this game. Open the in-game quick menu with L + R + Plus to turn generated frames on or off. It does not increase emulation speed."},
+  {"switch-lsfg-enabled","Frame generation","Prepares LSFG frame generation (2x-4x Fixed or Adaptive) for this game. Open the in-game quick menu with L + R + Plus to turn it on or off or adjust mode and post-processing live. It does not increase emulation speed."},
+  {"lsfg-dll","Frame generation","Shows whether Lossless.dll (from your own copy of Lossless Scaling) is installed in sdmc:/config/lsfg/Lossless.dll (or sdmc:/switch/vita3k/lsfg/Lossless.dll). MAKO Scaler and MAKO SMAA do not require Lossless.dll."},
+  {"switch-lsfg-mode","Frame generation","Adaptive adjusts the number of generated frames dynamically (up to 4x) to hit the target refresh rate and handles 25/30/50/60 FPS cadences automatically. Fixed inserts a constant multiplier (2x, 3x, or 4x) per game frame."},
+  {"switch-lsfg-multiplier","Frame generation","Sets the constant frame multiplication factor (2x, 3x, or 4x) when Mode is set to Fixed."},
+  {"switch-lsfg-target-fps","Frame generation","Sets the target output frame rate when Mode is set to Adaptive. Auto matches the active display refresh rate."},
   {"switch-lsfg-flow-scale","Frame generation quality","Sets the optical-flow resolution. Quarter uses the least GPU time and memory and suits the Switch; Half keeps more motion detail and is the Switch 2 default; Full keeps the most and costs the most."},
   {"switch-lsfg-performance","Frame generation performance","Uses LSFG's lighter performance-oriented path. Disable it only when image quality matters more than GPU headroom."},
 #ifdef __SWITCH2__
-  {"switch-lsfg-120hz","Frame generation output","Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame generation runs for a 50/60 FPS game, so it is doubled to 120 FPS. Off, the TV keeps its resolution (up to 4K) at 60 Hz and frame generation doubles 30 FPS games only."},
+  {"switch-lsfg-fp16","Frame generation performance","Uses half-precision (FP16) optical-flow shaders on Switch 2 when supported, reducing GPU time and memory bandwidth. Automatically falls back to FP32 if unsupported."},
+  {"switch-lsfg-120hz","Frame generation output","Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame generation runs for a 50/60 FPS game, so it is doubled to 120 FPS. Off, the TV keeps its resolution (up to 4K) at 60 Hz."},
 #endif
+  {"switch-mako-scaler","Post-processing","Open-source MAKO spatial upscaler with edge-directed reconstruction and unsharp masking (Deko3D / Vulkan). Works independently of Lossless.dll."},
+  {"switch-mako-sharpness","Post-processing","Adjusts MAKO Scaler sharpening strength from 0% to 100% (default 50%)."},
+  {"switch-mako-smaa","Post-processing","Open-source MAKO SMAA 1x HIGH compute anti-aliasing pass (Deko3D / Vulkan). Works independently of Lossless.dll."},
   {"backend-renderer","Display backend","Chooses the Switch renderer. " DEKO3D_NAME " uses the console's native graphics library and is often the fastest. Vulkan (NVK) can help with games that have graphics issues. Both support LSFG and FSR. OpenGL uses native NVC0, while Zink runs OpenGL on NVK as an additional compatibility path."},
   {"switch-gl-thread","Graphics","Runs OpenGL commands on a Mesa worker thread. Applies on next game launch."},
   {"resolution-multiplier","Graphics","Scales the Vita render resolution. Higher values sharpen the image but increase GPU and memory cost."},
@@ -3735,15 +3773,18 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
   Screen S=g_screens[scr];
   std::vector<Opt> options;
   std::string shownBackend;
+  std::string shownFgMode;
   const int scope=g_active==&g_global?0:1;
   int &savedSelection=s_setSel[scope][scr];
   int &savedTop=s_setTop[scope][scr];
   int sel=savedSelection,top=savedTop;
   auto refreshOptions=[&]{
     const char *backend=iniGet("backend-renderer",DEFAULT_BACKEND);
-    if(!options.empty() && shownBackend==backend) return;
+    const char *fgMode=!strcmp(iniGet("switch-lsfg-mode","adaptive"),"fixed")?"fixed":"adaptive";
+    if(!options.empty() && shownBackend==backend && shownFgMode==fgMode) return;
     const char *selectedKey=!options.empty() && sel>=0 && sel<S.n?S.opts[sel].key:nullptr;
     shownBackend=backend;
+    shownFgMode=fgMode;
     options.clear();
     const Screen &source=g_screens[scr];
     for(int i=0;i<source.n;i++){
@@ -3751,6 +3792,8 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
       if(g_active!=&g_global && isCpuBoostOption(o)) continue;
       if(o.key && !strcmp(o.key,"switch-gl-thread") &&
          shownBackend!="OpenGL" && shownBackend!="Zink") continue;
+      if(o.key && !strcmp(o.key,"switch-lsfg-multiplier") && shownFgMode!="fixed") continue;
+      if(o.key && !strcmp(o.key,"switch-lsfg-target-fps") && shownFgMode=="fixed") continue;
       options.push_back(o);
     }
     S.opts=options.data(); S.n=(int)options.size();
@@ -3825,6 +3868,7 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
           break;
         case BTN_CANCEL: return;
       }
+      refreshOptions();
       top=settingsTopForSelection(S,sel,top);
       savedSelection=sel; savedTop=top;   // remember position for next entry
     }
@@ -5909,7 +5953,7 @@ static void libraryStorageScreen(){
 
 static const char *settingsCategoryDescription(int screen){
   switch(screen){
-    case SCR_FRAMEGEN:return "Configures LSFG 2x frame generation. Lossless.dll must be installed separately in sdmc:/switch/vita3k/lsfg/.";
+    case SCR_FRAMEGEN:return "Configures LSFG frame generation (requires Lossless.dll in sdmc:/config/lsfg/) and open MAKO Scaler / SMAA post-processing.";
     case SCR_EMULATION:return "Controls Vita module loading and CPU execution.";
     case SCR_GRAPHICS:return "Controls renderer selection, graphics quality, scaling, caches, and performance diagnostics.";
     case SCR_AUDIO:return "Controls Switch audio output, volume, and Vita NGS support.";
@@ -6316,7 +6360,20 @@ static void runSettingsRoot(SDL_GameController *pad,const char *ctx){
         const int screen=(global&&index==3)||(!global&&index==0)?SCR_FRAMEGEN:emulatorOrder[offset];
         const char *value=">";
         std::string frameValue;
-        if(screen==SCR_FRAMEGEN){frameValue=!lsfgDllInstalled()?"Lossless.dll missing":(!strcmp(iniGet("switch-lsfg-enabled","false"),"true")?"LSFG 2x enabled":"Off");value=frameValue.c_str();}
+        if(screen==SCR_FRAMEGEN){
+          const bool lsfgOn=lsfgDllInstalled() && !strcmp(iniGet("switch-lsfg-enabled","false"),"true");
+          const bool makoOn=!strcmp(iniGet("switch-mako-scaler","false"),"true") || !strcmp(iniGet("switch-mako-smaa","false"),"true");
+          if(lsfgOn){
+            const bool fixed=!strcmp(iniGet("switch-lsfg-mode","adaptive"),"fixed");
+            frameValue=fixed?(std::string("Fixed ")+iniGet("switch-lsfg-multiplier","2")+"x"):"Adaptive";
+            if(makoOn) frameValue+=" + MAKO";
+          } else if(makoOn){
+            frameValue="MAKO";
+          } else {
+            frameValue=lsfgDllInstalled()?"Off":"Lossless.dll missing";
+          }
+          value=frameValue.c_str();
+        }
         const std::string_view label=LauncherLocalization::Translate(g_screens[screen].title);
         drawSettingsRowText(label.data(),value,slot,columnWidth,labelX,valueX,current,current?COL_VAL:COL_TXT,current?COL_VAL:COL_DIM,false,rowHeight);
       }

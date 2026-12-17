@@ -58,8 +58,33 @@ bool default_kept(const std::string &key) {
 
 std::vector<SettingsPage> settings_template(bool game) {
     std::vector<SettingsPage> pages;
-    Setting frame_generation_quality = option("switch-lsfg-flow-scale", "Frame generation quality", { { "25%", "0.25" }, { "50%", "0.5" }, { "100%", "1.0" } });
-    frame_generation_quality.shown_with = "switch-lsfg-enabled";
+    Setting lsfg_dll = option("lsfg-dll", "Lossless.dll", { { "Missing", "missing" }, { "Installed", "installed" } });
+    lsfg_dll.status = true;
+    Setting lsfg_mode = option("switch-lsfg-mode", "Mode", { { "Adaptive", "adaptive" }, { "Fixed", "fixed" } });
+    lsfg_mode.shown_with = "switch-lsfg-enabled";
+    Setting lsfg_multiplier = option("switch-lsfg-multiplier", "Multiplier", { { "2x", "2" }, { "3x", "3" }, { "4x", "4" } });
+    lsfg_multiplier.shown_with = "switch-lsfg-mode";
+    lsfg_multiplier.shown_with_value = "fixed";
+    Choices lsfg_targets = { { "Auto", "0" }, { "50 FPS", "50" }, { "60 FPS", "60" } };
+#ifdef __SWITCH2__
+    lsfg_targets.push_back({ "90 FPS", "90" });
+    lsfg_targets.push_back({ "120 FPS", "120" });
+#endif
+    Setting lsfg_target_fps = option("switch-lsfg-target-fps", "Adaptive target", std::move(lsfg_targets));
+    lsfg_target_fps.shown_with = "switch-lsfg-mode";
+    lsfg_target_fps.shown_with_value = "adaptive";
+    Setting lsfg_flow = option("switch-lsfg-flow-scale", "Flow resolution", { { "25%", "0.25" }, { "50%", "0.5" }, { "100%", "1.0" } });
+    lsfg_flow.shown_with = "switch-lsfg-enabled";
+    Setting lsfg_perf = option("switch-lsfg-performance", "Performance mode", ON_OFF);
+    lsfg_perf.shown_with = "switch-lsfg-enabled";
+#ifdef __SWITCH2__
+    Setting lsfg_fp16 = option("switch-lsfg-fp16", "Half-precision FP16", ON_OFF);
+    lsfg_fp16.shown_with = "switch-lsfg-enabled";
+    Setting lsfg_120hz = option("switch-lsfg-120hz", "120 Hz Docked Mode", ON_OFF);
+    lsfg_120hz.shown_with = "switch-lsfg-enabled";
+#endif
+    Setting mako_sharpness = option("switch-mako-sharpness", "MAKO sharpness", steps(0, 100, 5, "%"));
+    mako_sharpness.shown_with = "switch-mako-scaler";
     // 0 sharpens the most
     Choices sharpness;
     for (int tenths = 0; tenths <= 20; tenths++) {
@@ -80,10 +105,6 @@ std::vector<SettingsPage> settings_template(bool game) {
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
     pages.push_back({ "Graphics", {
         option("backend-renderer", "Renderer", { { "Deko3D", "Deko3D" }, { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
-        // LSFG, with Lossless.dll on the card (the host locks it without). When on for a game, frame
-        // generation starts active and can be toggled live from the quick menu.
-        option("switch-lsfg-enabled", "Frame generation", ON_OFF),
-        frame_generation_quality,
         // Docked takes the docked one when a game starts, handheld the handheld one.
         option("resolution-multiplier", "Handheld resolution", RESOLUTIONS),
         option("docked-resolution-multiplier", "Docked resolution", RESOLUTIONS),
@@ -104,6 +125,23 @@ std::vector<SettingsPage> settings_template(bool game) {
         // not translate them in play (app/src/shader_prepare.cpp).
         option("shader-prepare", "Prepare shaders at first start", ON_OFF),
     } });
+    std::vector<Setting> framegen = {
+        option("switch-lsfg-enabled", "LSFG", ON_OFF),
+        lsfg_dll,
+        lsfg_mode,
+        lsfg_multiplier,
+        lsfg_target_fps,
+        lsfg_flow,
+        lsfg_perf,
+#ifdef __SWITCH2__
+        lsfg_fp16,
+        lsfg_120hz,
+#endif
+        option("switch-mako-scaler", "MAKO Scaler", ON_OFF),
+        mako_sharpness,
+        option("switch-mako-smaa", "MAKO SMAA", ON_OFF),
+    };
+    pages.push_back({ "Frame Generation", std::move(framegen) });
     pages.push_back({ "Audio", {
         option("audio-volume", "Volume", steps(0, 100, 10, "%")),
         option("ngs-enable", "NGS audio", ON_OFF),
