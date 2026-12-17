@@ -65,7 +65,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     Setting lsfg_multiplier = option("switch-lsfg-multiplier", "Multiplier", { { "2x", "2" }, { "3x", "3" }, { "4x", "4" } });
     lsfg_multiplier.shown_with = "switch-lsfg-mode";
     lsfg_multiplier.shown_with_value = "fixed";
-    Choices lsfg_targets = { { "Auto", "0" }, { "50 FPS", "50" }, { "60 FPS", "60" } };
+    Choices lsfg_targets = { { "Auto", "0" }, { "60 FPS", "60" } };
 #ifdef __SWITCH2__
     lsfg_targets.push_back({ "90 FPS", "90" });
     lsfg_targets.push_back({ "120 FPS", "120" });
@@ -100,6 +100,8 @@ std::vector<SettingsPage> settings_template(bool game) {
         { "Medium passes (256x256)", "65536" } });
     surface_sync_covers.shown_with = "disable-surface-sync";
     surface_sync_covers.shown_with_value = "false";
+    Setting frame_gen_menu = option("subpage-frame-generation", "Frame Generation", {});
+    frame_gen_menu.subpage = "Frame Generation";
 
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
@@ -116,6 +118,7 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },
             { "FXAA", "FXAA" }, { "FSR", "FSR" } }),
         fsr_sharpness,
+        frame_gen_menu,
         option("stretch_the_display_area", "Stretch to screen", ON_OFF),
         option("v-sync", "VSync", ON_OFF),
         option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
@@ -141,7 +144,9 @@ std::vector<SettingsPage> settings_template(bool game) {
         mako_sharpness,
         option("switch-mako-smaa", "MAKO SMAA", ON_OFF),
     };
-    pages.push_back({ "Frame Generation", std::move(framegen) });
+    SettingsPage framegen_page{ "Frame Generation", std::move(framegen) };
+    framegen_page.subpage = true;
+    pages.push_back(std::move(framegen_page));
     pages.push_back({ "Audio", {
         option("audio-volume", "Volume", steps(0, 100, 10, "%")),
         option("ngs-enable", "NGS audio", ON_OFF),

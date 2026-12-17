@@ -115,6 +115,7 @@ struct Setting {
     std::string locked; // why it cannot be turned on now: it is off and greyed, and A says this
     std::string shown_with; // only there while this off/on setting of its page is on
     std::string shown_with_value; // ... or while it has this value
+    std::string subpage; // opens the nested SettingsPage with this title
 };
 
 struct SettingsPage {
@@ -122,6 +123,7 @@ struct SettingsPage {
     std::vector<Setting> settings;
     // A page that is a screen of its own rather than a list ("update": Software Update).
     std::string screen;
+    bool subpage = false; // opened from inside another page rather than shown at level 0
 };
 
 struct SettingsScope {

@@ -421,6 +421,8 @@ private:
     void open_settings(int app);
     void close_settings();
     int settings_rows() const;
+    std::vector<int> top_settings_pages() const;
+    int find_settings_page(const std::string &title) const;
     // The open page's settings that show now, and the one the focus is on (none: null).
     std::vector<int> shown_settings() const;
     const Setting *focused_setting() const;
@@ -827,6 +829,8 @@ private:
         SettingsScope scope;
         int level = 0, page = 0, row = 0;
         int saved_row = 0;
+        int parent_page = 0, parent_row = 0;
+        float parent_scroll = 0;
         float scroll = 0;
         bool dirty = false;
         struct Picker {
@@ -2860,11 +2864,26 @@ void Frontend::close_settings() {
     live_language_changed();
 }
 
-// Level 0 lists the pages (a game's list starts with "Settings to use"),
-// level 1 one page's settings.
+// Level 0 lists the top-level pages (a game's list starts with "Settings to use"),
+// level 1 one page's settings, level 2 a subpage opened from a page.
+std::vector<int> Frontend::top_settings_pages() const {
+    std::vector<int> top;
+    for (size_t i = 0; i < m_settings.scope.pages.size(); i++)
+        if (!m_settings.scope.pages[i].subpage)
+            top.push_back(static_cast<int>(i));
+    return top;
+}
+
+int Frontend::find_settings_page(const std::string &title) const {
+    for (size_t i = 0; i < m_settings.scope.pages.size(); i++)
+        if (m_settings.scope.pages[i].title == title)
+            return static_cast<int>(i);
+    return -1;
+}
+
 int Frontend::settings_rows() const {
     if (m_settings.level == 0)
-        return static_cast<int>(m_settings.scope.pages.size()) + (m_settings.app >= 0 ? 1 : 0);
+        return static_cast<int>(top_settings_pages().size()) + (m_settings.app >= 0 ? 1 : 0);
     return static_cast<int>(shown_settings().size());
 }
 
@@ -2913,7 +2932,7 @@ std::vector<int> Frontend::shown_settings() const {
 
 const Setting *Frontend::focused_setting() const {
     const std::vector<int> shown = shown_settings();
-    if (m_settings.level != 1 || m_settings.row < 0 || m_settings.row >= static_cast<int>(shown.size()))
+    if (m_settings.level < 1 || m_settings.row < 0 || m_settings.row >= static_cast<int>(shown.size()))
         return nullptr;
     return &m_settings.scope.pages[m_settings.page].settings[shown[m_settings.row]];
 }
@@ -2932,7 +2951,11 @@ void Frontend::open_picker() {
             picker.scroll = 0;
         } else {
             // A page opens in place of the list.
-            m_settings.page = m_settings.row - (m_settings.app >= 0 ? 1 : 0);
+            const std::vector<int> top = top_settings_pages();
+            const int idx = m_settings.row - (m_settings.app >= 0 ? 1 : 0);
+            if (idx < 0 || idx >= static_cast<int>(top.size()))
+                return;
+            m_settings.page = top[idx];
             m_settings.saved_row = m_settings.row;
             m_settings.level = 1;
             m_settings.row = 0;
@@ -2949,6 +2972,20 @@ void Frontend::open_picker() {
     if (!focused)
         return;
     Setting &setting = *focused;
+    if (!setting.subpage.empty()) {
+        const int target = find_settings_page(setting.subpage);
+        if (target >= 0) {
+            m_settings.parent_page = m_settings.page;
+            m_settings.parent_row = m_settings.row;
+            m_settings.parent_scroll = m_settings.scroll;
+            m_settings.page = target;
+            m_settings.level = 2;
+            m_settings.row = 0;
+            m_settings.scroll = 0;
+            m_settings_fling.stop();
+        }
+        return;
+    }
     if (setting.action) {
         if (setting.key == "switch-setup") {
             close_settings();
@@ -3097,7 +3134,13 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
     if (pressed & BUTTON_A) {
         activate();
     } else if (pressed & BUTTON_B) {
-        if (m_settings.level == 1) {
+        if (m_settings.level == 2) {
+            m_settings.level = 1;
+            m_settings.page = m_settings.parent_page;
+            m_settings.row = m_settings.parent_row;
+            m_settings.scroll = m_settings.parent_scroll;
+            m_settings_fling.stop();
+        } else if (m_settings.level == 1) {
             m_settings.level = 0;
             m_settings.row = m_settings.saved_row;
             m_settings.scroll = 0;
@@ -5075,7 +5118,8 @@ void Frontend::draw_settings() {
     if (m_settings.level == 0) {
         m_fonts.draw(owner, CARD_X + 76.f, 102.f, 30.f, WHITE, Align::left, true, CARD_W - 120.f);
     } else {
-        m_fonts.draw(owner, CARD_X + 76.f, 80.f, 17.f, TEXT_DIM, Align::left, false, CARD_W - 120.f);
+        const std::string &parent = m_settings.level == 2 ? pages[m_settings.parent_page].title : owner;
+        m_fonts.draw(parent, CARD_X + 76.f, 80.f, 17.f, TEXT_DIM, Align::left, false, CARD_W - 120.f);
         m_fonts.draw(pages[m_settings.page].title, CARD_X + 76.f, 112.f, 28.f, WHITE, Align::left, true, CARD_W - 120.f);
     }
 
@@ -5087,6 +5131,7 @@ void Frontend::draw_settings() {
 
     // The card fits its rows, up to the bottom bar.
     const int rows = settings_rows();
+    const std::vector<int> top = top_settings_pages();
     const std::vector<int> shown = shown_settings();
     const float card_bottom = std::min(CARD_BOTTOM, LIST_Y + rows * ROW_H + 8.f);
     const Rect card{ CARD_X, CARD_Y, CARD_W, card_bottom - CARD_Y };
@@ -5111,7 +5156,7 @@ void Frontend::draw_settings() {
                 value = m_settings.scope.own ? "This game's" : "Global";
                 differs = m_settings.scope.own;
             } else {
-                const SettingsPage &page = pages[i - (game ? 1 : 0)];
+                const SettingsPage &page = pages[top[i - (game ? 1 : 0)]];
                 label = page.title;
                 arrow = true;
                 if (page.screen == "update") {
@@ -5125,11 +5170,24 @@ void Frontend::draw_settings() {
             label = setting.label;
             locked = !setting.locked.empty();
             status = setting.status;
-            if (is_switch(setting))
+            if (!setting.subpage.empty()) {
+                arrow = true;
+                if (game) {
+                    const int sub = find_settings_page(setting.subpage);
+                    if (sub >= 0) {
+                        for (const Setting &s : pages[sub].settings)
+                            if (s.locked.empty() && !s.status && s.global >= 0 && s.value != s.global) {
+                                differs = true;
+                                break;
+                            }
+                    }
+                }
+            } else if (is_switch(setting))
                 toggle = switch_on(setting) ? 1 : 0;
             else if (!setting.choices.empty())
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
-            differs = game && !locked && !status && setting.global >= 0 && setting.value != setting.global;
+            if (setting.subpage.empty())
+                differs = game && !locked && !status && setting.global >= 0 && setting.value != setting.global;
         }
         const bool selected = i == m_settings.row && !picker.open;
         if (selected)
