@@ -277,11 +277,20 @@ if(SWITCH)
 			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/icons" "${VITA3K_SWITCH_ROMFS}/icons"
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/switch32/launcher/icon.jpg" "${VITA3K_SWITCH_ROMFS}/icon.jpg"
 			COMMENT "Staging native 32-bit Vista romfs (data + builtin shaders + icons)")
+		set(VISTA_VERSION_HEADER "${CMAKE_SOURCE_DIR}/vita3k/switch/vista_version.h")
+		set(VISTA_NACP_VERSION "${VITA3K_APP_VERSION}")
+		if(EXISTS "${VISTA_VERSION_HEADER}")
+			set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VISTA_VERSION_HEADER}")
+			file(STRINGS "${VISTA_VERSION_HEADER}" _vista_ver_line REGEX "^#define[ \t]+VISTA_VERSION[ \t]+\"")
+			if(_vista_ver_line MATCHES "\"([^\"]+)\"")
+				set(VISTA_NACP_VERSION "${CMAKE_MATCH_1}")
+			endif()
+		endif()
 		nx_generate_nacp(
 			OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vista.nacp"
 			NAME "Vista"
-			AUTHOR "Vista team"
-			VERSION "${VITA3K_APP_VERSION}")
+			AUTHOR "aks796, naga"
+			VERSION "${VISTA_NACP_VERSION}")
 		nx_create_nro(vita3k
 			NACP "${CMAKE_CURRENT_BINARY_DIR}/vista.nacp"
 			ICON "${CMAKE_SOURCE_DIR}/switch32/launcher/icon.jpg"
