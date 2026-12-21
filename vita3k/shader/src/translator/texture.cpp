@@ -32,7 +32,7 @@
 using namespace shader;
 using namespace usse;
 
-// Return the uv coefficients (a v4f32), each in [0,1]
+// Return the uv coefficients (a v2f32), each in [0,1)
 // coords are the normalized coordinates in the sampled image
 static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::Id sampled_image, spv::Id coords, spv::Id lod = spv::NoResult) {
     // https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#textures-texel-filtering
@@ -40,6 +40,17 @@ static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::I
     const spv::Id v2f32 = b.makeVectorType(f32, 2);
     const spv::Id i32 = b.makeIntType(32);
     const spv::Id v2i32 = b.makeVectorType(i32, 2);
+    const spv::Id v2bool = b.makeVectorType(b.makeBoolType(), 2);
+    const spv::Id zero = b.makeFloatConstant(0.0f);
+    const spv::Id v2zero = b.makeCompositeConstant(v2f32, { zero, zero });
+
+    // SGX543's hardware texture unit always returns finite bilinear weights in [0, 1).
+    // Guard non-finite UVs (e.g. VRCP(0.0) shadow-map offsets in The Amazing Spider-Man)
+    // so OpImageQueryLod and fract(±Inf) never poison the shading math with NaN.
+    const spv::Id non_finite_coords = b.createBinOp(spv::OpLogicalOr, v2bool,
+        b.createUnaryOp(spv::OpIsNan, v2bool, coords),
+        b.createUnaryOp(spv::OpIsInf, v2bool, coords));
+    coords = b.createTriOp(spv::OpSelect, v2f32, non_finite_coords, v2zero, coords);
 
     if (lod == spv::NoResult) {
         // compute the lod here
@@ -47,6 +58,7 @@ static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::I
         lod = utils::extract_vector_component(b, f32, query_lod, b.makeIntConstant(0));
     }
 
+    lod = b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { lod, zero });
     const spv::Id layer = b.createUnaryOp(spv::OpConvertFToS, i32, lod);
 
     // first we need to get the image size
@@ -63,8 +75,11 @@ static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::I
     const spv::Id v2half = b.makeCompositeConstant(v2f32, { half, half });
     coords = b.createBinOp(spv::OpFSub, v2f32, coords, v2half);
 
-    // the uv coefficients are the fractional values
-    return b.setPrecision(b.createBuiltinCall(v2f32, std_builtins, GLSLstd450Fract, { coords }), spv::DecorationRelaxedPrecision);
+    // the uv coefficients are the fractional values (also catch overflow to ±Inf -> NaN)
+    spv::Id frac = b.createBuiltinCall(v2f32, std_builtins, GLSLstd450Fract, { coords });
+    const spv::Id frac_nan = b.createUnaryOp(spv::OpIsNan, v2bool, frac);
+    frac = b.createTriOp(spv::OpSelect, v2f32, frac_nan, v2zero, frac);
+    return b.setPrecision(frac, spv::DecorationRelaxedPrecision);
 }
 
 // Sample an upscaled surface with the footprint bilinear filtering has on the Vita:
