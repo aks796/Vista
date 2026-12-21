@@ -112,12 +112,10 @@ COMMAND(handle_wait_sync_object) {
     const uint32_t timestamp = helper.pop<uint32_t>();
 
 #ifdef __SWITCH__
-    // Guest threads are suspended while the quick menu is open, so nothing can
-    // signal this object. Give the wait up while paused so the render thread can
-    // draw the menu; the guest resubmits on resume.
+    // WaitSyncObject is always at the head of its command list and checked by
+    // is_cmd_ready() before popping, so only shutdown should abort an in-progress wait.
     while (renderer::wishlist(sync, timestamp, 2000) == renderer::SyncWaitResult::TimedOut) {
-        if (renderer.paused.load(std::memory_order_relaxed)
-            || renderer.render_abort.load(std::memory_order_relaxed))
+        if (renderer.render_abort.load(std::memory_order_relaxed))
             break;
     }
 #else

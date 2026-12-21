@@ -1867,6 +1867,11 @@ EXPORT(int, sceGxmBeginScene, SceGxmContext *context, uint32_t flags, const SceG
     if (fragmentSyncObject) {
         SceGxmSyncObject *sync = fragmentSyncObject.get(emuenv.mem);
 
+        // Flush any pre-scene state commands first so WaitSyncObject is always the
+        // head command of its list and is_cmd_ready() can check it before popping.
+        if (context->renderer->command_list.first)
+            renderer::submit_command_list(*emuenv.renderer, context->renderer.get(), context->renderer->command_list);
+
         // Wait for the display queue to be done.
         // If it's offline render, the sync object already has the display queue subject done, so don't worry.
         renderer::add_command(context->renderer.get(), renderer::CommandOpcode::WaitSyncObject,

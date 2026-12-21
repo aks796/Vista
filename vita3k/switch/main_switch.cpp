@@ -5933,9 +5933,15 @@ static std::string menu_words(std::string_view english, const std::vector<std::s
     return parts.empty() ? std::string((*language)(english)) : language->format(english, parts);
 }
 
+static std::mutex s_menu_language_mutex;
+
 static void load_menu_words(EmuEnvState &emuenv) {
     const int wanted = emuenv.cfg.current_config.sys_lang;
     const vfe::Language *current = s_menu_language.load(std::memory_order_acquire);
+    if (current && current->current() == wanted)
+        return;
+    const std::lock_guard<std::mutex> lock(s_menu_language_mutex);
+    current = s_menu_language.load(std::memory_order_relaxed);
     if (current && current->current() == wanted)
         return;
     for (const auto &language : s_menu_languages)
@@ -6721,6 +6727,7 @@ static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvStat
     // The guest is suspended, so no further command list will arrive; ask for a
     // present so the render thread leaves its wait and draws the menu.
     emuenv.renderer->async_flip_requested.store(true, std::memory_order_release);
+    emuenv.renderer->command_buffer_queue.wake();
     return menu;
 }
 
@@ -6795,8 +6802,10 @@ static void hide_switch_quick_menu(app::AppSessionController &controller,
         menu->refresh();
     }
     controller.set_pause_reason(app::AppSessionPauseReason::Menu, false);
-    if (auto *emuenv = get_emuenv(); emuenv && emuenv->renderer)
+    if (auto *emuenv = get_emuenv(); emuenv && emuenv->renderer) {
         emuenv->renderer->async_flip_requested.store(true, std::memory_order_release);
+        emuenv->renderer->command_buffer_queue.wake();
+    }
 }
 
 // Per-game boot + event loop. Mirrors main_android.cpp's SDL_main body without

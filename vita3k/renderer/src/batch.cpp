@@ -251,6 +251,17 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
         if (state.render_tasks_pending.load(std::memory_order_relaxed))
             return batches_processed;
 
+        // While paused (e.g. Quick Menu open), guest threads such as SceGxmDisplayQueue
+        // are halted. Leave queued game batches untouched until resume so we neither
+        // stall on their sync objects nor execute commands out of order.
+        if (state.paused.load(std::memory_order_relaxed)) {
+            auto curr_time = duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            if (curr_time >= max_time)
+                return batches_processed;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            continue;
+        }
+
         if (state.has_pending_readbacks()) {
             state.complete_readbacks(mem, false);
             // nothing else to do, so waiting for the GPU costs nothing
