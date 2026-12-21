@@ -615,6 +615,15 @@ static bool is_fast_import(uint32_t nid) {
     case 0x8FA6FE44: // sceGxmSetFrontStencilRef
     case 0x866A0517: // sceGxmSetBackStencilRef
     case 0x575958A8: // sceGxmSetFrontFragmentProgramEnable
+    case 0xE26B4834: // sceGxmSetBackFragmentProgramEnable
+    case 0x06752183: // sceGxmSetFrontPointLineWidth
+    case 0x8DCB0EDB: // sceGxmSetBackPointLineWidth
+    case 0x30459117: // sceGxmSetFrontVisibilityTestEnable
+    case 0x12625C34: // sceGxmSetFrontVisibilityTestIndex
+    case 0xD0E3CD9A: // sceGxmSetFrontVisibilityTestOp
+    case 0x17CF46B9: // sceGxmSetBackVisibilityTestEnable
+    case 0xAE7886FE: // sceGxmSetBackVisibilityTestIndex
+    case 0xC83F0AB3: // sceGxmSetBackVisibilityTestOp
     // Texture control words: getters and setters on the game's own struct.
     case 0x5341BD46: // sceGxmTextureGetData
     case 0xE868D2B3: // sceGxmTextureGetFormat
@@ -654,18 +663,71 @@ static bool is_fast_import(uint32_t nid) {
     case 0x126CDAA3: // sceGxmTextureSetVAddrMode
     case 0xFA22F6CC: // sceGxmTextureSetVAddrModeSafe
     case 0x2EA178BE: // sceGxmTextureSetWidth
+    // Program & parameter metadata queries (read-only struct getters).
+    case 0xBC52320E: // sceGxmVertexProgramGetProgram
+    case 0xE0E3B3F8: // sceGxmFragmentProgramGetProgram
+    case 0x8FA3F9C3: // sceGxmProgramGetDefaultUniformBufferSize
     case 0x06FF9151: // sceGxmProgramGetParameter
-    case 0xDBF97ED6: // sceGxmPrecomputedVertexStateSetUniformBuffer
+    case 0xD5D5FCCD: // sceGxmProgramGetParameterCount
+    case 0xDBA8D061: // sceGxmProgramParameterGetArraySize
+    case 0xBD2998D1: // sceGxmProgramParameterGetComponentCount
+    case 0xBB58267D: // sceGxmProgramParameterGetContainerIndex
+    case 0x6E61DDF5: // sceGxmProgramParameterGetIndex
+    case 0x6AF88A5D: // sceGxmProgramParameterGetName
+    case 0xE6D9C4CE: // sceGxmProgramParameterGetSemantic
+    case 0xB85CC13E: // sceGxmProgramParameterGetSemanticIndex
+    case 0x7B9023C3: // sceGxmProgramParameterGetType
+    // Precomputed draw/state setup & setters (pure struct operations on guest memory).
+    case 0x41BBD792: // sceGxmGetPrecomputedDrawSize
+    case 0x85DE8506: // sceGxmGetPrecomputedFragmentStateSize
+    case 0x9D83CA3B: // sceGxmGetPrecomputedVertexStateSize
+    case 0xA197F096: // sceGxmPrecomputedDrawInit
+    case 0xB6C6F571: // sceGxmPrecomputedDrawSetAllVertexStreams
+    case 0x884D0D08: // sceGxmPrecomputedDrawSetParams
+    case 0x3A7B1633: // sceGxmPrecomputedDrawSetParamsInstanced
+    case 0x6C936214: // sceGxmPrecomputedDrawSetVertexStream
+    case 0xCECB584A: // sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer
+    case 0xE297D7AF: // sceGxmPrecomputedFragmentStateInit
+    case 0xC383DE39: // sceGxmPrecomputedFragmentStateSetAllTextures
+    case 0x5A783DC3: // sceGxmPrecomputedFragmentStateSetAllUniformBuffers
+    case 0x91236858: // sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer
+    case 0x29118BF1: // sceGxmPrecomputedFragmentStateSetTexture
     case 0xB452F1FB: // sceGxmPrecomputedFragmentStateSetUniformBuffer
+    case 0xBE5A68EF: // sceGxmPrecomputedVertexStateGetDefaultUniformBuffer
+    case 0xBE937F8D: // sceGxmPrecomputedVertexStateInit
+    case 0xC40C9127: // sceGxmPrecomputedVertexStateSetAllTextures
+    case 0x0389861D: // sceGxmPrecomputedVertexStateSetAllUniformBuffers
+    case 0x34BF64E3: // sceGxmPrecomputedVertexStateSetDefaultUniformBuffer
+    case 0x6A29EB06: // sceGxmPrecomputedVertexStateSetTexture
+    case 0xDBF97ED6: // sceGxmPrecomputedVertexStateSetUniformBuffer
+    case 0xA3C807BC: // sceNgsVoicePatchSetVolume
+    case 0xBD6F57F0: // sceNgsVoicePatchSetVolumes
     case 0xA0F5402D: // sceNgsVoicePatchSetVolumesMatrix
     case 0x98703DBC: // sceNgsPatchGetInfo
     case 0x5551410D: // sceNgsVoiceGetInfo
     case 0xC9B8C0B4: // sceNgsVoiceGetStateData
+    case 0xAB6BEF8F: // sceNgsVoiceLockParams
+    case 0x3D46D8A7: // sceNgsVoiceUnlockParams
     case 0xB110C123: // sceKernelGetProcessTimeWide
     case 0xE9F973B1: // sceKernelGetProcessTimeLow
     case 0xF4EE4FA9: // sceKernelGetSystemTimeWide
+    case 0x0FB972F9: // sceKernelGetThreadId
+    case 0x23F79274: // sceRtcGetCurrentTick
     case 0x632980D7: // sceClibMemset
     case 0x14E9DBD7: // sceClibMemcpy
+    case 0x736753C8: // sceClibMemmove
+    case 0x9CC2BFDF: // sceClibMemcmp
+    case 0x614076B7: // sceClibStrchr
+    case 0xA2FB4D9D: // sceClibStrcmp
+    case 0x660D1F6D: // sceClibStrncmp
+    case 0xC458D60A: // sceClibStrncpy
+    case 0xAC595E68: // sceClibStrnlen
+    case 0x86EF7680: // sceClibMspaceMalloc
+    case 0x9C56B4D1: // sceClibMspaceFree
+    case 0x678374AD: // sceClibMspaceCalloc
+    case 0x774891D6: // sceClibMspaceRealloc
+    case 0x3C847D57: // sceClibMspaceMemalign
+    case 0x46A02279: // sceClibMspaceMallocUsableSize
         return true;
     default:
         return false;
