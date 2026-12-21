@@ -102,6 +102,23 @@ struct DKState : public renderer::State {
 
     // a program wrote to guest memory since the last barrier
     bool memory_stores_pending = false;
+    // storage buffer bytes changed since the last shader-cache invalidation
+    bool storage_data_dirty = true;
+
+    // small pool of GPU-finished 2D images recycled across scratch-surface format/size aliases
+    struct RecycledImage {
+        DkImage handle{};
+        Allocation memory;
+        DkImageFormat format = DkImageFormat_None;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t flags = 0;
+    };
+    static constexpr size_t MAX_RECYCLED_IMAGES = 16;
+    static constexpr uint64_t MAX_RECYCLED_IMAGE_BYTES = 64ULL * 1024 * 1024;
+    std::vector<RecycledImage> recycled_images;
+    uint64_t recycled_image_bytes = 0;
+    void flush_recycled_images();
 
     uint64_t frame_timestamp = 1;
     // submission_head at the end of the last frames

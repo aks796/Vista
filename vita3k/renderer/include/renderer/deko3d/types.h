@@ -79,6 +79,7 @@ struct Image {
     DkImageFormat format = DkImageFormat_None;
     uint32_t width = 0;
     uint32_t height = 0;
+    uint32_t flags = 0;
     uint32_t mip_levels = 1;
     bool is_cube = false;
     // 0 when it is not an array
@@ -407,7 +408,9 @@ struct DKRenderTarget : public renderer::RenderTarget {
     // Original dimensions, restored before applying per-scene MSAA scaling.
     uint16_t base_width;
     uint16_t base_height;
-    // used when the scene has no surface of its own
+    uint32_t ds_width = 0;
+    uint32_t ds_height = 0;
+    // allocated lazily when a scene omits a surface or uses the mask
     Image color;
     Image depthstencil;
     Image mask;
@@ -419,6 +422,10 @@ struct DKRenderTarget : public renderer::RenderTarget {
 
     DKRenderTarget(DKState &state, const SceGxmRenderTargetParams &params);
     ~DKRenderTarget() override;
+
+    Image *ensure_color();
+    Image *ensure_depthstencil();
+    Image *ensure_mask();
 };
 
 struct DKFragmentProgram : public renderer::FragmentProgram {

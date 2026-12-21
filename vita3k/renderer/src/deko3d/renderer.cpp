@@ -281,6 +281,7 @@ void DKState::cleanup() {
     shader_cache.cleanup();
     surface_cache.cleanup();
     texture_cache.cleanup();
+    flush_recycled_images();
 
     {
         const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
@@ -336,7 +337,36 @@ static DkTileSize pick_tile_size(uint32_t height, uint32_t block_height) {
     return static_cast<DkTileSize>(tile);
 }
 
+void DKState::flush_recycled_images() {
+    for (RecycledImage &entry : recycled_images)
+        image_heap.free(entry.memory);
+    recycled_images.clear();
+    recycled_image_bytes = 0;
+}
+
 bool DKState::create_image(Image &image, DkImageFormat format, uint32_t width, uint32_t height, uint32_t flags, uint32_t mip_levels, bool is_cube, uint32_t array_layers) {
+    if (mip_levels == 1 && !is_cube && array_layers == 0) {
+        for (size_t i = recycled_images.size(); i-- > 0;) {
+            const RecycledImage &entry = recycled_images[i];
+            if (entry.format == format && entry.width == width && entry.height == height && entry.flags == flags) {
+                image = {};
+                image.handle = entry.handle;
+                image.memory = entry.memory;
+                image.format = format;
+                image.width = width;
+                image.height = height;
+                image.flags = flags;
+                image.mip_levels = 1;
+                image.is_cube = false;
+                image.array_layers = 0;
+                recycled_image_bytes -= entry.memory.size;
+                recycled_images[i] = recycled_images.back();
+                recycled_images.pop_back();
+                return true;
+            }
+        }
+    }
+
     DkImageLayoutMaker maker;
     dkImageLayoutMakerDefaults(&maker, device);
     maker.type = is_cube ? DkImageType_Cubemap : array_layers ? DkImageType_2DArray
@@ -355,10 +385,17 @@ bool DKState::create_image(Image &image, DkImageFormat format, uint32_t width, u
     const uint32_t alignment = dkImageLayoutGetAlignment(&layout);
 
     Allocation memory = image_heap.allocate(static_cast<uint32_t>(size), alignment);
+    if (!memory && !recycled_images.empty()) {
+        flush_recycled_images();
+        memory = image_heap.allocate(static_cast<uint32_t>(size), alignment);
+    }
     if (!memory) {
         // destroyed images hold memory until the GPU is done with them
-        while (!memory && collect_submissions(true))
+        while (!memory && collect_submissions(true)) {
+            if (!recycled_images.empty())
+                flush_recycled_images();
             memory = image_heap.allocate(static_cast<uint32_t>(size), alignment);
+        }
         if (!memory) {
             LOG_ERROR("No memory for a {}x{} image ({} KiB)", width, height, size / 1024);
             return false;
@@ -371,6 +408,7 @@ bool DKState::create_image(Image &image, DkImageFormat format, uint32_t width, u
     image.format = format;
     image.width = width;
     image.height = height;
+    image.flags = flags;
     image.mip_levels = mip_levels;
     image.is_cube = is_cube;
     image.array_layers = array_layers;
@@ -381,9 +419,25 @@ void DKState::destroy_image(Image &image) {
     if (!image)
         return;
 
-    defer([this, memory = image.memory, slot = image.slot]() {
+    const bool recyclable = image.mip_levels == 1 && !image.is_cube && image.array_layers == 0
+        && image.memory.size <= 16U * 1024 * 1024;
+    const RecycledImage recycled{
+        image.handle,
+        image.memory,
+        image.format,
+        image.width,
+        image.height,
+        image.flags,
+    };
+    defer([this, memory = image.memory, slot = image.slot, recyclable, recycled]() {
         free_image_slot(slot);
-        image_heap.free(memory);
+        if (recyclable && recycled_images.size() < MAX_RECYCLED_IMAGES
+            && recycled_image_bytes + memory.size <= MAX_RECYCLED_IMAGE_BYTES) {
+            recycled_images.push_back(recycled);
+            recycled_image_bytes += memory.size;
+        } else {
+            image_heap.free(memory);
+        }
     });
     image = {};
 }
@@ -564,6 +618,7 @@ void DKState::clean_guest_range(void *host, uint32_t size) {
     }
 
     const auto clean = [this](const uintptr_t from, const uintptr_t to) {
+        storage_data_dirty = true;
 #ifdef VITA3K_IDENTITY_MEMORY
         guest_mirror.update(*mem, static_cast<Address>(from), to - from);
 #else

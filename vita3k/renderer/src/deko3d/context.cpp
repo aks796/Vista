@@ -37,16 +37,19 @@ constexpr uint32_t QUERY_REPORTS_SIZE = 2 * REPORT_SIZE;
 // the next draw binds the targets of the scene again
 static void clear_mask(DKContext &context, const float value) {
     DKRenderTarget &rt = *context.render_target;
+    Image *const mask = rt.ensure_mask();
+    if (!mask)
+        return;
     const DkCmdBuf cmd = context.state.cmd;
 
     if (context.in_renderpass)
         context.stop_render_pass();
 
     dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-    const DkImageView mask_view = rt.mask.view();
+    const DkImageView mask_view = mask->view();
     dkCmdBufBindRenderTarget(cmd, &mask_view, nullptr);
     // a clear is clipped by the scissor
-    const DkScissor whole{ 0, 0, rt.mask.width, rt.mask.height };
+    const DkScissor whole{ 0, 0, mask->width, mask->height };
     dkCmdBufSetScissors(cmd, 0, &whole, 1);
     context.scissor_dirty = true;
     context.state.draw_barrier();
@@ -190,19 +193,25 @@ void DKContext::start_recording() {
 void DKContext::bind_targets() {
     const DkCmdBuf cmd = state.cmd;
     if (in_maskupdate_pass) {
-        const DkImageView mask_view = render_target->mask.view();
-        dkCmdBufBindRenderTarget(cmd, &mask_view, nullptr);
+        if (Image *const mask = render_target->ensure_mask()) {
+            const DkImageView mask_view = mask->view();
+            dkCmdBufBindRenderTarget(cmd, &mask_view, nullptr);
+        }
     } else {
         DkImageView color_view = current_color_image->view();
         color_view.format = raw_color_bound ? DkImageFormat_RGBA16_Uint : current_color_format;
-        const DkImageView ds_view = current_ds_image->view();
-        dkCmdBufBindRenderTarget(cmd, &color_view, &ds_view);
+        if (current_ds_image) {
+            const DkImageView ds_view = current_ds_image->view();
+            dkCmdBufBindRenderTarget(cmd, &color_view, &ds_view);
+        } else {
+            dkCmdBufBindRenderTarget(cmd, &color_view, nullptr);
+        }
     }
 
     // for programs that read the color back or test the mask
     const DkResHandle handles[2] = {
         dkMakeTextureHandle(raw_color_bound ? current_raw_color_slot : current_color_slot, NEAREST_SAMPLER_SLOT),
-        dkMakeTextureHandle(render_target->mask.slot, NEAREST_SAMPLER_SLOT)
+        dkMakeTextureHandle(render_target->mask ? render_target->mask.slot : BLANK_IMAGE_SLOT, NEAREST_SAMPLER_SLOT)
     };
     dkCmdBufBindTextures(cmd, DkStage_Fragment, shader::DEKO3D_COLOR_ATTACHMENT_TEXTURE_SLOT, handles, 2);
 }

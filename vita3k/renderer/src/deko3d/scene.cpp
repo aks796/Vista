@@ -120,6 +120,7 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
         if (const DkBufExtents surface_extents = state.surface_cache.retrieve_color_surface_as_buffer(data.address(), size); surface_extents.size) {
             (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = surface_extents;
             context.has_storage = true;
+            state.storage_data_dirty = true;
             return;
         }
     }
@@ -175,6 +176,7 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
             if (!copy)
                 return;
             memcpy(copy, data.get(mem), size);
+            state.storage_data_dirty = true;
             extents.size = size;
             // the allocation can have submitted what was recorded
             if (!is_store) {
@@ -618,9 +620,11 @@ void draw(DKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         // order it with the draws around it
         dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Shader);
         state.memory_stores_pending = stores;
-    } else if (vertex_data.deko3d_buffers.storage || fragment_data.deko3d_buffers.storage) {
+        state.storage_data_dirty = false;
+    } else if ((vertex_data.deko3d_buffers.storage || fragment_data.deko3d_buffers.storage) && state.storage_data_dirty) {
         // the shaders can still have old data cached
         dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Shader);
+        state.storage_data_dirty = false;
     }
     state.pending_cpu_read |= stores;
     // the color the program reads is its own target: the draws before must have reached it

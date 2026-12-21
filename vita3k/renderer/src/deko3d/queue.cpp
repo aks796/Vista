@@ -92,6 +92,7 @@ void DKState::begin_commands() {
     dkCmdBufClear(cmd);
     add_command_memory(cmd, 0);
     order = {};
+    storage_data_dirty = true;
     queue_state_generation++;
 
     bind_descriptor_tables();

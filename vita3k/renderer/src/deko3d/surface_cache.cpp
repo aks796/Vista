@@ -837,7 +837,9 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         color_address_lookup.erase(address);
         info_added.data = Ptr<void>(0);
         last_written_surface = nullptr;
-        return { &target->color, target->color.format, target->color.slot };
+        if (Image *const fallback = target->ensure_color())
+            return { fallback, fallback->format, fallback->slot };
+        return { &state.blank_image, state.blank_image.format, BLANK_IMAGE_SLOT };
     }
 
     last_written_surface = &info_added;
@@ -1585,7 +1587,9 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
         if (depth_stencil->stencil_data)
             stencil_address_lookup.erase(depth_stencil->stencil_data.address());
         cached_info->surface = {};
-        return { &target->depthstencil, target->depthstencil.format };
+        if (Image *const fallback = target->ensure_depthstencil())
+            return { fallback, fallback->format };
+        return { nullptr, DkImageFormat_Z24S8 };
     }
     clear_depth_stencil_image(image);
 
@@ -1825,16 +1829,22 @@ void DKSurfaceCache::retrieve_scene_targets(MemState &mem, SceGxmColorSurface *c
         color_result = retrieve_color_surface_for_framebuffer(mem, color);
     } else {
         last_written_surface = nullptr;
-        color_result = { &target->color, target->color.format, target->color.slot };
+        if (Image *const fallback = target->ensure_color())
+            color_result = { fallback, fallback->format, fallback->slot };
+        else
+            color_result = { &state.blank_image, state.blank_image.format, BLANK_IMAGE_SLOT };
     }
 
-    if (depth_stencil)
+    if (depth_stencil) {
         ds_result = retrieve_depth_stencil_for_framebuffer(depth_stencil, target->width, target->height);
-    else
-        ds_result = { &target->depthstencil, target->depthstencil.format };
+    } else if (Image *const fallback = target->ensure_depthstencil()) {
+        ds_result = { fallback, fallback->format };
+    } else {
+        ds_result = { nullptr, DkImageFormat_Z24S8 };
+    }
 
-    width = std::min(color_result.image->width, ds_result.image->width);
-    height = std::min(color_result.image->height, ds_result.image->height);
+    width = ds_result.image ? std::min(color_result.image->width, ds_result.image->width) : color_result.image->width;
+    height = ds_result.image ? std::min(color_result.image->height, ds_result.image->height) : color_result.image->height;
 }
 
 } // namespace renderer::deko3d

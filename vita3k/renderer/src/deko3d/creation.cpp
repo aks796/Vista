@@ -55,22 +55,12 @@ DKRenderTarget::DKRenderTarget(DKState &state, const SceGxmRenderTargetParams &p
     base_width = width;
     base_height = height;
 
-    uint32_t ds_width = width;
-    uint32_t ds_height = height;
+    ds_width = width;
+    ds_height = height;
     if (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) {
         // the depth buffer may need to be 4x bigger if we use a texture without downscale
         ds_width *= 2;
         ds_height *= 2;
-    }
-
-    // fragment programs can read the color as a texture
-    if (state.create_image(color, DkImageFormat_RGBA8_Unorm, width, height, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine))
-        color.slot = state.allocate_image_slot(color.view());
-    state.create_image(depthstencil, DkImageFormat_Z24S8, ds_width, ds_height, DkImageFlags_UsageRender);
-
-    if (state.features.use_mask_bit) {
-        if (state.create_image(mask, DkImageFormat_RGBA8_Unorm, ds_width, ds_height, DkImageFlags_UsageRender))
-            mask.slot = state.allocate_image_slot(mask.view());
     }
 }
 
@@ -78,6 +68,27 @@ DKRenderTarget::~DKRenderTarget() {
     state.destroy_image(color);
     state.destroy_image(depthstencil);
     state.destroy_image(mask);
+}
+
+Image *DKRenderTarget::ensure_color() {
+    if (!color && base_width > 0 && base_height > 0
+        && state.create_image(color, DkImageFormat_RGBA8_Unorm, base_width, base_height, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine))
+        color.slot = state.allocate_image_slot(color.view());
+    return color ? &color : nullptr;
+}
+
+Image *DKRenderTarget::ensure_depthstencil() {
+    if (!depthstencil && ds_width > 0 && ds_height > 0)
+        state.create_image(depthstencil, DkImageFormat_Z24S8, ds_width, ds_height, DkImageFlags_UsageRender);
+    return depthstencil ? &depthstencil : nullptr;
+}
+
+Image *DKRenderTarget::ensure_mask() {
+    if (!mask && state.features.use_mask_bit && ds_width > 0 && ds_height > 0) {
+        if (state.create_image(mask, DkImageFormat_RGBA8_Unorm, ds_width, ds_height, DkImageFlags_UsageRender))
+            mask.slot = state.allocate_image_slot(mask.view());
+    }
+    return mask ? &mask : nullptr;
 }
 
 bool create(DKState &state, std::unique_ptr<Context> &context, MemState &mem) {
@@ -89,7 +100,7 @@ bool create(DKState &state, std::unique_ptr<Context> &context, MemState &mem) {
 
 bool create(DKState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRenderTargetParams &params, const FeatureState &features) {
     auto target = std::make_unique<DKRenderTarget>(state, params);
-    const bool created = target->color && target->depthstencil;
+    const bool created = target->base_width > 0 && target->base_height > 0;
     rt = std::move(target);
     return created;
 }
