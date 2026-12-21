@@ -1834,13 +1834,6 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
 }
 
 EXPORT(int, sceGxmBeginScene, SceGxmContext *context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *depthStencil) {
-#ifdef __SWITCH__
-    if (context && context->renderer) {
-        context->renderer->clear_emission_dedup();
-        context->renderer->emission_dedup_valid = true;
-    }
-#endif
-
     TRACY_FUNC(sceGxmBeginScene, context, flags, renderTarget, validRegion, vertexSyncObject, fragmentSyncObject, colorSurface, depthStencil);
     if (!context) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -1869,14 +1862,23 @@ EXPORT(int, sceGxmBeginScene, SceGxmContext *context, uint32_t flags, const SceG
 
         // Flush any pre-scene state commands first so WaitSyncObject is always the
         // head command of its list and is_cmd_ready() can check it before popping.
-        if (context->renderer->command_list.first)
+        if (context->renderer->command_list.first) {
             renderer::submit_command_list(*emuenv.renderer, context->renderer.get(), context->renderer->command_list);
+            renderer::reset_command_list(context->renderer->command_list);
+        }
 
         // Wait for the display queue to be done.
         // If it's offline render, the sync object already has the display queue subject done, so don't worry.
         renderer::add_command(context->renderer.get(), renderer::CommandOpcode::WaitSyncObject,
             nullptr, fragmentSyncObject, sync->last_display.load());
     }
+
+#ifdef __SWITCH__
+    if (context->renderer) {
+        context->renderer->clear_emission_dedup();
+        context->renderer->emission_dedup_valid = true;
+    }
+#endif
 
     // It's legal to set at client.
     context->state.active = true;
