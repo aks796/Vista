@@ -152,11 +152,15 @@ static void pack_rgba8_to_u4u4u4u4(uint8_t *dst, const uint8_t *src, uint32_t pi
 }
 
 #ifdef __SWITCH__
-static uint64_t hash_synced_surface(const MemState &mem, const ColorSurfaceCacheInfo &info) {
-    const uint8_t *bytes = info.data.cast<const uint8_t>().get(mem);
-    if (!bytes || info.total_bytes == 0)
+static uint64_t hash_synced_surface_bytes(const MemState &mem, Ptr<void> data, uint32_t total_bytes) {
+    const uint8_t *bytes = data.cast<const uint8_t>().get(mem);
+    if (!bytes || total_bytes == 0)
         return 0;
-    return change_hash(bytes, info.total_bytes);
+    return change_hash(bytes, total_bytes);
+}
+
+static uint64_t hash_synced_surface(const MemState &mem, const ColorSurfaceCacheInfo &info) {
+    return hash_synced_surface_bytes(mem, info.data, info.total_bytes);
 }
 #endif
 
@@ -798,6 +802,8 @@ bool VKSurfaceCache::load_guest_content(const MemState &mem, ColorSurfaceCacheIn
 bool VKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, const uint64_t scene_timestamp) {
     if (*info.dirty)
         return true;
+    if (info.hash_checked_scene == scene_timestamp)
+        return false;
 
     bool hash_valid = false;
     uint64_t expected_hash = 0;
@@ -806,7 +812,7 @@ bool VKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfac
         hash_valid = info.synced_hash_valid;
         expected_hash = info.synced_hash;
     }
-    if (hash_valid && info.hash_checked_scene != scene_timestamp) {
+    if (hash_valid) {
         info.hash_checked_scene = scene_timestamp;
         if (hash_synced_surface(mem, info) != expected_hash)
             *info.dirty = true;
@@ -3580,6 +3586,17 @@ static void copy_readback_to_guest(const MemState &mem, Address address, const u
     const uint32_t row_count = rows.count ? rows.count : 1;
     const uint32_t row_stride = rows.count ? rows.stride : size;
     const uint32_t row_bytes = rows.count ? rows.row_bytes : size;
+#ifdef VITA3K_IDENTITY_MEMORY
+    uint8_t *const dst_base = Ptr<uint8_t>(address).get(mem);
+    if (row_bytes == row_stride || row_count == 1) {
+        memcpy(dst_base, source, size);
+    } else {
+        for (uint32_t row = 0; row < row_count; ++row) {
+            const uint32_t row_offset = row * row_stride;
+            memcpy(dst_base + row_offset, source + row_offset, row_bytes);
+        }
+    }
+#else
     for (uint32_t row = 0; row < row_count; ++row) {
         const uint32_t row_offset = row * row_stride;
         uint32_t copied = 0;
@@ -3590,6 +3607,7 @@ static void copy_readback_to_guest(const MemState &mem, Address address, const u
             copied += bytes;
         }
     }
+#endif
 }
 
 void VKSurfaceCache::perform_buffer_surface_sync(const MemState &mem, const BufferSyncRequest &request, const uint8_t *source) {
@@ -3598,48 +3616,113 @@ void VKSurfaceCache::perform_buffer_surface_sync(const MemState &mem, const Buff
         return;
     }
 
-    const std::lock_guard<std::mutex> lock(post_sync_mutex);
     ColorSurfaceCacheInfo &surface = *request.cache_info;
-    if (surface.generation != request.generation)
-        return;
+    Ptr<void> snap_data{};
+    uint32_t snap_total_bytes = 0;
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation != request.generation)
+            return;
+        snap_data = surface.data;
+        snap_total_bytes = surface.total_bytes;
+    }
 
     copy_readback_to_guest(mem, request.location, source, request.size, request.rows);
 
-    if (surface.sync_generation == request.sync_generation) {
-        surface.synced_hash_valid = !request.partial;
-        if (surface.synced_hash_valid)
-            surface.synced_hash = hash_synced_surface(mem, surface);
+    if (request.partial) {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation == request.generation && surface.sync_generation == request.sync_generation)
+            surface.synced_hash_valid = false;
+        return;
+    }
+
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation != request.generation || surface.sync_generation != request.sync_generation)
+            return;
+    }
+
+    const uint64_t hash = hash_synced_surface_bytes(mem, snap_data, snap_total_bytes);
+
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation == request.generation && surface.sync_generation == request.sync_generation) {
+            surface.synced_hash = hash;
+            surface.synced_hash_valid = true;
+        }
     }
 }
 
 void VKSurfaceCache::record_buffer_sync_hash(const MemState &mem, const BufferSyncRequest &request) {
     if (!request.cache_info)
         return;
-    const std::lock_guard<std::mutex> lock(post_sync_mutex);
     ColorSurfaceCacheInfo &surface = *request.cache_info;
-    if (surface.generation != request.generation || surface.sync_generation != request.sync_generation)
-        return;
-    surface.synced_hash_valid = !request.partial;
-    if (surface.synced_hash_valid)
-        surface.synced_hash = hash_synced_surface(mem, surface);
+    Ptr<void> snap_data{};
+    uint32_t snap_total_bytes = 0;
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation != request.generation || surface.sync_generation != request.sync_generation)
+            return;
+        if (request.partial) {
+            surface.synced_hash_valid = false;
+            return;
+        }
+        snap_data = surface.data;
+        snap_total_bytes = surface.total_bytes;
+    }
+
+    const uint64_t hash = hash_synced_surface_bytes(mem, snap_data, snap_total_bytes);
+
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation == request.generation && surface.sync_generation == request.sync_generation) {
+            surface.synced_hash = hash;
+            surface.synced_hash_valid = true;
+        }
+    }
 }
 #endif
 
 void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request) {
-    const std::lock_guard<std::mutex> lock(post_sync_mutex);
     ColorSurfaceCacheInfo &surface = *request.cache_info;
-    if (surface.generation != request.generation)
+#ifdef __SWITCH__
+    Ptr<void> snap_data{};
+    uint32_t snap_total_bytes = 0;
+    bool compute_hash = false;
+#endif
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation != request.generation)
+            return;
+
+        convert_synced_surface(mem, &surface, request.rect);
+#ifdef __SWITCH__
+        // Part of the target written back leaves the rest of guest memory behind
+        // the GPU copy: there is nothing to compare CPU writes against, as with
+        // sync off.
+        if (surface.sync_generation == request.sync_generation) {
+            if (request.partial) {
+                surface.synced_hash_valid = false;
+            } else {
+                snap_data = surface.data;
+                snap_total_bytes = surface.total_bytes;
+                compute_hash = true;
+            }
+        }
+#endif
+    }
+#ifdef __SWITCH__
+    if (!compute_hash)
         return;
 
-    convert_synced_surface(mem, &surface, request.rect);
-#ifdef __SWITCH__
-    // Part of the target written back leaves the rest of guest memory behind
-    // the GPU copy: there is nothing to compare CPU writes against, as with
-    // sync off.
-    if (surface.sync_generation == request.sync_generation) {
-        surface.synced_hash_valid = !request.partial;
-        if (surface.synced_hash_valid)
-            surface.synced_hash = hash_synced_surface(mem, surface);
+    const uint64_t hash = hash_synced_surface_bytes(mem, snap_data, snap_total_bytes);
+
+    {
+        const std::lock_guard<std::mutex> lock(post_sync_mutex);
+        if (surface.generation == request.generation && surface.sync_generation == request.sync_generation) {
+            surface.synced_hash = hash;
+            surface.synced_hash_valid = true;
+        }
     }
 #endif
 }

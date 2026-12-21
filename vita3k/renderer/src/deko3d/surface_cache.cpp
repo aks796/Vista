@@ -386,6 +386,8 @@ void DKSurfaceCache::disarm_write_watch(ColorSurfaceCacheInfo &info, MemState *m
 bool DKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfaceCacheInfo &info, const uint64_t scene_timestamp) {
     if (info.dirty)
         return true;
+    if (info.hash_checked_scene == scene_timestamp)
+        return false;
 
     bool hash_valid = false;
     uint64_t expected_hash = 0;
@@ -394,7 +396,7 @@ bool DKSurfaceCache::check_synced_surface_dirty(const MemState &mem, ColorSurfac
         hash_valid = info.synced_hash_valid;
         expected_hash = info.synced_hash;
     }
-    if (hash_valid && info.hash_checked_scene != scene_timestamp) {
+    if (hash_valid) {
         info.hash_checked_scene = scene_timestamp;
         if (hash_synced_surface(mem, info) != expected_hash)
             info.dirty = true;

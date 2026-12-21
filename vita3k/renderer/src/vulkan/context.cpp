@@ -112,7 +112,9 @@ static void read_gpu_timers(VKContext &context, uint32_t slot) {
 #endif
 
 void VKState::wait_thread_function(const MemState &mem) {
-    switch_pin_to_hardware_priority("Vulkan wait thread", 45);
+    // Surface sync readbacks and hashing can saturate core 3; run in core 3's
+    // preemptive background class (63) so Horizon OS (hid, HOME) is never starved.
+    switch_pin_to_hardware_priority("Vulkan wait thread", 63);
 
     // try to wait for multiple fences at the same time if possible
     std::vector<vk::Fence> fences;

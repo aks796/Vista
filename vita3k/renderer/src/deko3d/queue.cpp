@@ -286,7 +286,9 @@ void signal_sync_object(DKState &state, SceGxmSyncObject *sync_object, uint32_t 
 }
 
 void DKState::wait_thread_function(const MemState &mem) {
-    switch_pin_to_hardware_priority("Deko3D wait thread", 45);
+    // Surface sync readbacks and hashing can consume >50% of core 3; run in core 3's
+    // preemptive background class (63) so Horizon OS (hid, HOME) is never starved.
+    switch_pin_to_hardware_priority("Deko3D wait thread", 63);
 
     // the last fence also covers the ones before
     DkFence fence{};
