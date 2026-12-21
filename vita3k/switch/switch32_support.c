@@ -116,11 +116,14 @@ Switch32InitResults g_switch32_init;
 // pages, 1 through writable aliases (hardware), 2 directly (emulator).
 extern volatile u32 __dcr_reloc_path;
 
+static VirtmemReservation *s_guest_window_res;
+
 void __appInit(void) {
     switch32_share_own_handle_once();
 
     virtmemLock();
-    g_switch32_init.window_reserved = virtmemAddReservation((void *)0x80000000u, 0x40000000u) != NULL;
+    s_guest_window_res = virtmemAddReservation((void *)0x80000000u, 0x40000000u);
+    g_switch32_init.window_reserved = s_guest_window_res != NULL;
     virtmemUnlock();
 
     Result rc = smInitialize();
@@ -168,7 +171,10 @@ __attribute__((constructor(101))) static void switch32_note_constructors(void) {
     switch32_boot_note("static constructors start");
 }
 
+static void switch32_stop_watch(void);
+
 void __appExit(void) {
+    switch32_stop_watch();
     if (__nx_win_exit)
         __nx_win_exit();
     fsdevUnmountAll();
@@ -178,6 +184,12 @@ void __appExit(void) {
     hidExit();
     appletExit();
     smExit();
+    if (s_guest_window_res) {
+        virtmemLock();
+        virtmemRemoveReservation(s_guest_window_res);
+        virtmemUnlock();
+        s_guest_window_res = NULL;
+    }
 }
 
 static int s_logs = -1;
@@ -243,6 +255,7 @@ static Thread s_watch_thread;
 static bool s_watch_started;
 static Handle s_watch_main = INVALID_HANDLE;
 static volatile bool s_watch_armed;
+static volatile bool s_watch_stop;
 // Set while a game's session stops (switch32_teardown_watch): no step for 15 s and
 // this is called from the watchdog's thread (main_switch.cpp: back to the menu).
 static void (*volatile s_teardown_stuck)(void);
@@ -295,8 +308,10 @@ static void watch_loop(void *arg) {
     static const u64 marks_ms[] = { 5000, 15000, 45000 };
     u64 seen = 0;
     int reported = 0;
-    for (;;) {
-        svcSleepThread(500000000ull);
+    while (!s_watch_stop) {
+        svcSleepThread(100000000ull);
+        if (s_watch_stop)
+            break;
         if (!s_watch_armed)
             continue;
         const u64 last = s_watch_last_tick;
@@ -347,8 +362,21 @@ void switch32_teardown_watch(void (*on_stuck)(void)) {
     switch32_boot_watch(on_stuck != NULL);
 }
 
+static void switch32_stop_watch(void) {
+    if (!s_watch_started)
+        return;
+    s_teardown_stuck = NULL;
+    s_watch_armed = false;
+    s_watch_stop = true;
+    threadWaitForExit(&s_watch_thread);
+    threadClose(&s_watch_thread);
+    s_watch_started = false;
+    s_watch_stop = false;
+}
+
 void switch32_boot_watch(int on) {
     if (on && !s_watch_started) {
+        s_watch_stop = false;
         s_watch_main = threadGetCurHandle();
         // Above the main thread's priority, so a main thread spinning on the
         // same core cannot keep it from looking.
@@ -600,14 +628,68 @@ static void takeover_at_exit(void) {
     takeover_leave(own_program_id(), "Vista closed");
 }
 
-// True when running inside Vista's own 32-bit HOME Menu icon or game shortcut
-// (program 0 is our vita32fw loader and has a matching forwarders/<tid>.cfg).
-static int is_own_vista_forwarder(void) {
-    const uint64_t tid = own_program_id();
-    if (!exefs_is_forwarder_tid(tid))
+static char s_nro_path[FS_MAX_PATH + 16];
+static int s_own_vista_forwarder = -1;
+
+// True when `path` points to this Vista NRO (exact match with argv[0] or basename "vista.nro").
+static int path_is_vista_nro(const char *path) {
+    if (!path || !path[0])
         return 0;
+    const char *p = path;
+    while (*p == ' ' || *p == '"')
+        p++;
+    if (!strncasecmp(p, "sdmc:", 5))
+        p += 5;
+    size_t len = strlen(p);
+    while (len && (p[len - 1] == '"' || p[len - 1] == ' ' || p[len - 1] == '\n' || p[len - 1] == '\r'))
+        len--;
+    if (!len)
+        return 0;
+    if (s_nro_path[0]) {
+        const char *self = s_nro_path;
+        if (!strncasecmp(self, "sdmc:", 5))
+            self += 5;
+        if (strlen(self) == len && !strncasecmp(self, p, len))
+            return 1;
+    }
+    const char *base = p + len;
+    while (base > p && base[-1] != '/')
+        base--;
+    const size_t blen = (size_t)((p + len) - base);
+    return blen == 9 && !strncasecmp(base, "vista.nro", 9);
+}
+
+// True when running inside Vista's own 32-bit HOME Menu icon / game shortcut
+// (program 0 with forwarders/<tid>.cfg) OR a Sphaira-created dedicated Vista
+// forwarder (program 0 whose romfs:/nextNroPath directly targets vista.nro
+// and has no /hbl32Program or /redirectProgramId).
+static int is_own_vista_forwarder(void) {
+    if (s_own_vista_forwarder >= 0)
+        return s_own_vista_forwarder;
+    const uint64_t tid = own_program_id();
+    if (!exefs_is_forwarder_tid(tid) || (tid & 0xFFFu) != 0)
+        return s_own_vista_forwarder = 0;
     char nro[FS_MAX_PATH + 8], args[2048];
-    return shortcut_cfg(tid, nro, sizeof nro, args, sizeof args) == 0;
+    if (shortcut_cfg(tid, nro, sizeof nro, args, sizeof args) == 0)
+        return s_own_vista_forwarder = 1;
+    if (R_FAILED(romfsMountFromCurrentProcess("fwd")))
+        return s_own_vista_forwarder = 0;
+    int is_vista = 0;
+    struct stat st;
+    const int is_sphaira_multi = stat("fwd:/hbl32Program", &st) == 0;
+    const int is_redirect = stat("fwd:/redirectProgramId", &st) == 0;
+    if (!is_sphaira_multi && !is_redirect) {
+        FILE *f = fopen("fwd:/nextNroPath", "rb");
+        if (f) {
+            char buf[FS_MAX_PATH + 8] = { 0 };
+            const size_t n = fread(buf, 1, sizeof buf - 1, f);
+            fclose(f);
+            buf[n] = 0;
+            is_vista = path_is_vista_nro(buf);
+        }
+    }
+    romfsUnmount("fwd");
+    return s_own_vista_forwarder = is_vista;
 }
 
 int switch32_takeover_start(void) {
@@ -628,11 +710,38 @@ int switch32_takeover_start(void) {
 }
 
 Result switch32_restart_program(void) {
-    if (!envIsNso() && !is_own_vista_forwarder()) {
-        // Launched as a native 32-bit NRO via Sphaira (Title Override or Sphaira
-        // multi-program forwarder): appletRestartProgram would restart Sphaira or
-        // the overridden game instead of Vista. Let callers continue in-process.
-        return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    if (!envIsNso()) {
+        const uint64_t tid = own_program_id();
+        const uint32_t prog_idx = (uint32_t)(tid & 0xFFFu);
+        // Launched inside Sphaira's multi-program forwarder (program index 1..8):
+        // hbl32 reads "<nro>\n<argv>\n" from the user channel, so re-executing our
+        // own program index restarts cleanly into Vista with the same Xenosphere layout.
+        if (exefs_is_forwarder_tid(tid) && prog_idx >= 1 && prog_idx <= 8) {
+            char nro[FS_MAX_PATH + 16];
+            if (switch32_vista_nro(nro, sizeof nro) == 0) {
+                const char *sd_path = nro;
+                if (!strncasecmp(sd_path, "sdmc:", 5))
+                    sd_path += 5;
+                char payload[FS_MAX_PATH * 2 + 8];
+                const int len = snprintf(payload, sizeof payload, "%s\n%s\n", sd_path, sd_path);
+                if (len > 0 && (size_t)len < sizeof payload) {
+                    const Result rc = appletExecuteProgram((s32)prog_idx, payload, (size_t)len);
+                    if (R_SUCCEEDED(rc)) {
+                        for (;;)
+                            svcSleepThread(86400000000000ULL);
+                    }
+                    switch32_boot_note("restart: appletExecuteProgram(%u) failed (0x%X)", prog_idx, rc);
+                    return rc;
+                }
+            }
+            return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+        }
+        if (!is_own_vista_forwarder()) {
+            // Launched as a native 32-bit NRO via Title Override or Sphaira one-shot
+            // exefs.nsp override: appletRestartProgram would restart the overridden
+            // game or Sphaira instead of Vista.
+            return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+        }
     }
     if (s_takeover && vista_takeover_mark_restart() != 0)
         switch32_boot_note("takeover: could not write %s (the restart may start the game)", VISTA_TAKEOVER_RESTART);
@@ -834,8 +943,6 @@ static int file_exists(const char *path) {
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static char s_nro_path[FS_MAX_PATH + 16];
-
 void switch32_set_nro_path(const char *path) {
     s_nro_path[0] = 0;
     if (!path || !path[0])
@@ -851,6 +958,9 @@ void switch32_set_nro_path(const char *path) {
     size_t n = strlen(s_nro_path);
     while (n && (s_nro_path[n - 1] == '"' || s_nro_path[n - 1] == ' ' || s_nro_path[n - 1] == '\n' || s_nro_path[n - 1] == '\r'))
         s_nro_path[--n] = 0;
+    // Cache forwarder classification at startup so watchdog teardown never touches RomFS.
+    if (!envIsNso())
+        (void)is_own_vista_forwarder();
 }
 
 int switch32_vista_nro(char *out, size_t cap) {

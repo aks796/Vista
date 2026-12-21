@@ -535,23 +535,30 @@ static void leave_session(int exit_code, const char *note) {
     if (auto logger = spdlog::default_logger())
         logger->flush();
     const bool exiting = g_teardown_exiting.load(std::memory_order_relaxed);
+    const auto exit_application_now = [exit_code]() {
+        Service *const self_controller = appletGetServiceSession_SelfController();
+        if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0))) {
+            for (int i = 0; i < 50; ++i)
+                svcSleepThread(100000000ULL);
+        }
+        std::_Exit(exit_code);
+    };
     if (g_shortcut_mode || exiting) {
         switch32_boot_note("%s", note);
-        Service *const self_controller = appletGetServiceSession_SelfController();
-        if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
-            while (true)
-                svcSleepThread(86400000000000ULL);
-        if (exiting)
-            std::_Exit(exit_code);
+        exit_application_now();
     }
     if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
         std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", exit_code);
         std::fclose(f);
     }
     switch32_boot_note("%s", note);
-    vista_restart_program();
-    while (true)
-        svcSleepThread(86400000000000ULL);
+    const Result rc = vista_restart_program();
+    // vista_restart_program() never returns on success. If it returned, restarting
+    // into Vista is unavailable (e.g. Title Override or Sphaira one-shot exefs override)
+    // and we are in stuck-thread/watchdog teardown where returning to hbl32 is unsafe.
+    // Exit cleanly instead of sleeping forever.
+    switch32_boot_note("teardown: restart unavailable (0x%X), exiting", rc);
+    exit_application_now();
 }
 
 // The watchdog's way out (switch32_support.c), on its thread while the main thread is
@@ -5951,8 +5958,9 @@ static void load_menu_words(EmuEnvState &emuenv) {
         }
     auto language = std::make_unique<vfe::Language>();
     language->load({ (emuenv.static_assets_path / "data/home/lang").string() }, wanted);
-    s_menu_language.store(language.get(), std::memory_order_release);
+    const vfe::Language *ptr = language.get();
     s_menu_languages.push_back(std::move(language));
+    s_menu_language.store(ptr, std::memory_order_release);
     overlay::set_words(menu_words);
 }
 
@@ -8560,7 +8568,22 @@ int main(int argc, char *argv[]) {
         SWITCH32_BOOT_NOTE("game ended (exit code %d): restarting into the menu", exit_code);
         if (auto logger = spdlog::default_logger())
             logger->flush();
-        vista_restart_program();
+        const Result restart_rc = vista_restart_program();
+        // When launched as a native 32-bit NRO via Title Override or Sphaira's one-shot
+        // exefs override, process restart is unavailable; chainload vista.nro back into
+        // the home menu through hbl32 after clean session teardown below.
+        if (R_FAILED(restart_rc) && return_path.empty() && envHasNextLoad()) {
+            char nro[FS_MAX_PATH + 16];
+            if (switch32_vista_nro(nro, sizeof(nro)) == 0) {
+                const char *sd_path = nro;
+                if (!strncasecmp(sd_path, "sdmc:", 5))
+                    sd_path += 5;
+                if (sd_path[0] == '/') {
+                    return_path = sd_path;
+                    run_result.action = SwitchFrontendAction::ReturnToLauncher;
+                }
+            }
+        }
         }
 #endif
     }
@@ -8639,9 +8662,15 @@ int main(int argc, char *argv[]) {
     }
 #else
     if (wants_launcher) {
+#ifdef VITA3K_SWITCH32
+        // VITA3K_SWITCH32 already attempted vista_restart_program() above; reaching here
+        // means only hbl32 chainload (envSetNextLoad) is available, never RequestLaunchApplication.
+        const bool clean_restart_ready = false;
+#else
         bool clean_restart_ready = current_forwarder_targets(return_path);
         if (clean_restart_ready)
             clean_restart_ready = write_frontend_request(run_result.action, run_result.title_id);
+#endif
         bool application_relaunch_queued = false;
 
         if (clean_restart_ready) {
