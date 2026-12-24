@@ -92,11 +92,18 @@ int store_wall_tiles(int width, int height) {
 
 Image store_wall(const std::vector<std::string> &pictures, int width, int height) {
     Image wall;
+    if (width <= 0 || height <= 0)
+        return wall;
+    const WallLayout layout(width);
+    const float radius = layout.radius, tile_w = layout.tile_w, tile_h = layout.tile_h;
     std::vector<Image> art;
     for (const std::string &path : pictures)
-        if (Image picture = load_image(path))
-            art.push_back(std::move(picture));
-    if (art.empty() || width <= 0 || height <= 0)
+        if (const Image picture = load_image(path)) {
+            // Shrunk to a tile's size first, every pixel of it counted: below, one is taken for each of the wall's.
+            const float shown = std::min(static_cast<float>(picture.width), picture.height * tile_w / tile_h);
+            art.push_back(blurred(picture, std::max(1, static_cast<int>(std::lround(picture.width * tile_w / shown))), 0));
+        }
+    if (art.empty())
         return wall;
     wall.width = width;
     wall.height = height;
@@ -107,8 +114,6 @@ Image store_wall(const std::vector<std::string> &pictures, int width, int height
         wall.rgba[i + 2] = 0x3a;
         wall.rgba[i + 3] = 0xff;
     }
-    const WallLayout layout(width);
-    const float radius = layout.radius, tile_w = layout.tile_w, tile_h = layout.tile_h;
     size_t next = 0;
     for (int row = 0;; row++) {
         const float y0 = layout.row_y(row);
@@ -544,7 +549,10 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
             return;
         }
         const int rank = urgency(kind);
-        const auto later = std::find_if(m_requests.begin(), m_requests.end(), [rank](const Request &r) { return urgency(r.kind) > rank; });
+        // The newest first of the Store's cards: the others may be off the screen by now.
+        const bool card = kind == Kind::store_art || kind == Kind::theme_art;
+        const auto later = std::find_if(m_requests.begin(), m_requests.end(),
+            [&](const Request &r) { return urgency(r.kind) > rank || (card && r.kind == kind); });
         m_requests.insert(later, { app, kind, app_dir, seconds_now() });
     }
     m_cv.notify_all();
@@ -562,7 +570,7 @@ bool ImageLoader::take(Result &out) {
 // store_wall's cache (cache_dir/store_wall.bin): its pictures and their sizes, the
 // list as asked, then the made picture, ready for the GPU.
 static constexpr uint32_t WALL_MAGIC = 0x4C4C5753; // "SWLL"
-static constexpr uint32_t WALL_FORMAT = 1;
+static constexpr uint32_t WALL_FORMAT = 2;
 
 std::string ImageLoader::wall_key(const std::vector<std::string> &pictures) const {
     std::string key;

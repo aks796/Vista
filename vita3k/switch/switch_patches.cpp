@@ -637,6 +637,7 @@ bool PatchWorker::start(const std::string &title_id, const std::string &patch_id
         m_job_thread.join();
     m_done = false;
     m_ok = false;
+    m_cancel = false;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_progress = -1.f;
@@ -745,7 +746,7 @@ bool PatchWorker::install(const PatchListEntry &entry, const std::string &title_
     if (!switch_download::https_download_file(entry.url, download, entry.size, entry.sha256,
             [&](uint64_t done, uint64_t total) {
                 set_progress(total ? static_cast<float>(done) / static_cast<float>(total) : -1.f, label);
-                return !m_stop.load();
+                return !m_stop && !m_cancel;
             },
             error))
         return false;

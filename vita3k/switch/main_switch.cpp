@@ -1276,9 +1276,9 @@ bool safe_name(const std::string &value) {
 // The shader compiler from the PIB Configuration Tool's release: downloaded,
 // checked against its pinned SHA-256, unpacked from the tool's eboot.bin
 // (checked again) and put in ur0:data. `phase` names each step, `progress`
-// says how far the download is (0..1).
+// says how far the download is (0..1), and false stops it.
 bool install_shader_compiler(const fs::path &vita_fs, const std::function<void(const char *)> &phase,
-    const std::function<void(float)> &progress, std::string &error) {
+    const std::function<bool(float)> &progress, std::string &error) {
     namespace dl = switch_download;
     phase("Downloading from GitHub");
     LOG_INFO("Shader compiler: downloading {}", dl::SHADER_COMPILER_URL);
@@ -1286,8 +1286,7 @@ bool install_shader_compiler(const fs::path &vita_fs, const std::function<void(c
     bool ok = dl::https_get(
         dl::SHADER_COMPILER_URL, vpk,
         [&](uint64_t done, uint64_t total) {
-            progress(std::min(1.f, static_cast<float>(done) / static_cast<float>(total ? total : dl::SHADER_COMPILER_VPK_SIZE)));
-            return true;
+            return progress(std::min(1.f, static_cast<float>(done) / static_cast<float>(total ? total : dl::SHADER_COMPILER_VPK_SIZE)));
         },
         error, 8u * 1024 * 1024);
     if (ok) {
@@ -1340,8 +1339,7 @@ constexpr FirmwareFile FIRMWARE_FILES[] = {
         "PSP2UPDAT_font.PUP", 56778752, "c3c03fc7363dd573d90e5157629bf11551f434b283cc898d9ffc71dd716b791c" },
 };
 
-bool download_firmware(const std::function<void(float, const std::string &)> &progress, const std::atomic<bool> &stop,
-    std::string &error) {
+bool download_firmware(const std::function<bool(float, const std::string &)> &progress, std::string &error) {
     uint64_t total = 0, before = 0;
     for (const FirmwareFile &file : FIRMWARE_FILES)
         total += file.size;
@@ -1362,8 +1360,7 @@ bool download_firmware(const std::function<void(float, const std::string &)> &pr
         const bool ok = switch_download::https_download_file(
             file.url, path, file.size, file.sha256,
             [&](uint64_t done, uint64_t) {
-                progress(static_cast<float>(before + done) / total, label);
-                return !stop.load();
+                return progress(static_cast<float>(before + done) / total, label);
             },
             error);
         if (!ok) {
@@ -1470,9 +1467,12 @@ public:
         return true;
     }
 
+    void cancel() { m_cancel = true; }
+
     bool start_job(vfe::Job job, const std::string &target) {
         m_job_done = false;
         m_job_ok = false;
+        m_cancel = false;
         {
             const std::lock_guard<std::mutex> lock(m_mutex);
             m_job_message.clear();
@@ -2348,7 +2348,8 @@ private:
         const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
         if (job == vfe::Job::download_firmware) {
             std::string error;
-            const bool ok = download_firmware([this](float done, const std::string &label) { report(done, label); }, m_stop, error);
+            const bool ok = download_firmware(
+                [this](float done, const std::string &label) { report(done, label); return !m_stop && !m_cancel; }, error);
             if (!ok)
                 fail(error);
             return ok;
@@ -2357,7 +2358,7 @@ private:
             std::string error, phase;
             const bool ok = install_shader_compiler(
                 m_emuenv.vita_fs_path, [&](const char *name) { phase = name; report(-1.f, phase); },
-                [&](float done) { report(done, phase); }, error);
+                [&](float done) { report(done, phase); return !m_stop && !m_cancel; }, error);
             if (!ok)
                 fail(error);
             return ok;
@@ -2503,7 +2504,7 @@ private:
     bool m_job_pending = false;
     vfe::Job m_pending_job = vfe::Job::delete_game;
     std::string m_pending_target;
-    std::atomic<bool> m_stop{ false };
+    std::atomic<bool> m_stop{ false }, m_cancel{ false };
     std::atomic<bool> m_abort_scan{ false };
     std::mutex m_mutex;
     vfe::Library m_library;
@@ -3531,6 +3532,16 @@ public:
         }
         return done;
     }
+    void cancel_job() override {
+        if (m_patch_job)
+            m_patches->cancel();
+        else if (m_theme_job)
+            m_themes->cancel();
+        else if (m_store_job)
+            m_store->cancel();
+        else
+            m_library->cancel();
+    }
     std::string job_message() override {
         return m_patch_job ? m_patches->message() : m_theme_job ? m_themes->message() : m_store_job ? m_store->message() : m_library->job_message();
     }
@@ -3983,6 +3994,12 @@ public:
     std::string preference(const std::string &key) override {
         if (key == "library-sort")
             return m_emuenv.cfg.switch_library_sort;
+        if (key == "store-sort")
+            return m_emuenv.cfg.switch_store_sort;
+        if (key == "store-kind")
+            return m_emuenv.cfg.switch_store_kind;
+        if (key == "store-unreleased")
+            return m_emuenv.cfg.switch_store_unreleased;
         if (key == "offers-seen")
             return m_emuenv.cfg.switch_offers_seen;
         if (key == "support-asked")
@@ -4111,6 +4128,9 @@ public:
             return;
         }
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
+            : key == "store-sort"                    ? &m_emuenv.cfg.switch_store_sort
+            : key == "store-kind"                    ? &m_emuenv.cfg.switch_store_kind
+            : key == "store-unreleased"              ? &m_emuenv.cfg.switch_store_unreleased
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
             : key == "support-asked"                 ? &m_emuenv.cfg.switch_support_asked
             : key == "lossless-notice"               ? &m_emuenv.cfg.switch_lossless_notice
@@ -4587,7 +4607,7 @@ void *download_thread(void *argument) {
     report.begin("System", "Shader compiler", switch_download::SHADER_COMPILER_SOURCE, {});
     std::string error;
     const bool ok = install_shader_compiler(
-        job.emuenv->vita_fs_path, [&](const char *phase) { report.phase(phase); }, [&](float done) { report.progress(done); }, error);
+        job.emuenv->vita_fs_path, [&](const char *phase) { report.phase(phase); }, [&](float done) { report.progress(done); return true; }, error);
     if (ok) {
         report.result(vfe::Outcome::installed, "Shader compiler", "Installed in ur0:data");
         report.finish("Installation complete", "Homebrew made with vitaGL can compile its shaders now.", true);
@@ -4628,6 +4648,7 @@ struct BringOverJob {
 };
 
 void *bring_over_thread(void *argument) {
+    const SwitchStayAwake awake;
     BringOverJob &job = *static_cast<BringOverJob *>(argument);
     vfe::InstallReport &report = *job.report;
     report.begin("Vita3K-nx", "Your games and saved data", "sdmc:/switch/vita3k", { job.icon });

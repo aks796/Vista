@@ -186,6 +186,7 @@ void Frontend::receive_store() {
             list->assign(m_store.ports.size(), Texture{});
         }
         m_store_art_asked.assign(m_store.ports.size(), 0);
+        m_store_art_drawn.assign(m_store.ports.size(), 0.f);
         // Every port's icon (small), decoded and blurred on the loader's thread
         // behind whatever the home screen asks for.
         for (size_t i = 0; i < m_store.ports.size(); i++)
@@ -410,7 +411,10 @@ int Frontend::shop_focused_port() const {
 }
 
 void Frontend::want_art(int port) {
-    if (port < 0 || port >= static_cast<int>(m_store_art_asked.size()) || m_store_art_asked[port])
+    if (port < 0 || port >= static_cast<int>(m_store_art_asked.size()))
+        return;
+    m_store_art_drawn[port] = m_time;
+    if (m_store_art_asked[port])
         return;
     m_store_art_asked[port] = 1;
     if (!m_store.ports[port].art.empty())
@@ -1536,14 +1540,23 @@ void Frontend::draw_shop_detail() {
         lines.push_back({ "Made on a computer from your copy; the project page shows how. Watch it to hear of new releases.", Color{ 1, 1, 1, 0.62f } });
     else if (port.kind == "source")
         lines.push_back({ "No release yet. Watch it to hear when one is out.", Color{ 1, 1, 1, 0.62f } });
-    float box_h = 44.f;
+    float box_h = 58.f;
     std::vector<std::vector<std::string>> wrapped;
     for (const auto &[text, color] : lines) {
         const float size = &text == &lines.front().first ? 18.f : 16.f;
         wrapped.push_back(wrap(text, size, col_w - 12.f));
         box_h += wrapped.back().size() * (size + 8.f);
     }
-    box_h = std::min(box_h, 560.f - need.y);
+    // Too long for the space above the buttons: the first text is cut, where the files go stays.
+    const float room = 588.f - need.y;
+    bool cut = false;
+    for (; box_h > room && wrapped[0].size() > 1; cut = true) {
+        wrapped[0].pop_back();
+        box_h -= 26.f;
+    }
+    if (cut)
+        wrapped[0].back() += "\u2026";
+    box_h = std::min(box_h, room);
     m_look.glass({ need.x, need.y, need.w, box_h }, 22.f, 1.f, 0.45f);
     m_fonts.draw("WHAT YOU NEED", x0, y, 14.f, accent().light, Align::left, true);
     y += 30.f;
@@ -1764,9 +1777,12 @@ void Frontend::receive_themes() {
         m_theme_art_asked.clear();
     }
     m_themes = std::move(list);
+    if (m_themes.failed)
+        m_themes_retry = m_host.seconds() + 5.0;
     m_theme_art.resize(m_themes.themes.size());
     m_theme_art_blur.resize(m_themes.themes.size());
     m_theme_art_asked.resize(m_themes.themes.size());
+    m_theme_art_drawn.resize(m_themes.themes.size());
     int &f = m_shop.focus[THEMES_PAGE];
     f = std::min(f, static_cast<int>(m_themes.themes.size()) - 1);
     // The open page's theme, now installed (or not).
@@ -1776,7 +1792,7 @@ void Frontend::receive_themes() {
 }
 
 // A new list: its first page is asked for, the old one goes from the screen.
-void Frontend::themes_start(int sort, const std::string &search) {
+void Frontend::themes_start(int sort, std::string search) {
     m_themes_asked = true;
     for (auto *textures : { &m_theme_art, &m_theme_art_blur })
         for (Texture &t : *textures)
@@ -1786,7 +1802,7 @@ void Frontend::themes_start(int sort, const std::string &search) {
     m_theme_art_asked.clear();
     m_themes = {};
     m_themes.sort = std::clamp(sort, 0, THEME_SORTS - 1);
-    m_themes.search = search;
+    m_themes.search = std::move(search);
     m_themes.busy = true;
     m_shop.focus[THEMES_PAGE] = -1;
     m_shop.scroll[THEMES_PAGE] = 0.f;
@@ -1794,16 +1810,37 @@ void Frontend::themes_start(int sort, const std::string &search) {
 }
 
 void Frontend::themes_want_more() {
-    if (!m_themes.more() || m_themes.failed)
+    if (!m_themes.more() || (m_themes.failed && m_host.seconds() < m_themes_retry))
         return;
+    m_themes.failed = false;
     m_themes.busy = true;
     m_host.more_themes();
+}
+
+// About 1.3 MB a picture and thousands of themes: past this many, the one not drawn
+// for longest goes (it is read from the SD card again when its card comes back).
+template <typename Asked>
+void Frontend::keep_newest_art(std::vector<Texture> &sharp, std::vector<Texture> &soft, std::vector<Asked> &asked, const std::vector<float> &drawn) {
+    constexpr int KEPT = 96;
+    int count = 0, oldest = -1;
+    for (int i = 0; i < static_cast<int>(sharp.size()); i++)
+        if (sharp[i]) {
+            count++;
+            if (oldest < 0 || drawn[i] < drawn[oldest])
+                oldest = i;
+        }
+    if (count <= KEPT)
+        return;
+    m_gfx.destroy_texture(sharp[oldest]);
+    m_gfx.destroy_texture(soft[oldest]);
+    asked[oldest] = {};
 }
 
 // A card's picture, once it is on the card and the card is shown.
 void Frontend::want_theme_art(int index) {
     if (index < 0 || index >= static_cast<int>(m_themes.themes.size()) || index >= static_cast<int>(m_theme_art_asked.size()))
         return;
+    m_theme_art_drawn[index] = m_time;
     const std::string &file = m_themes.themes[index].preview;
     if (file.empty() || m_theme_art_asked[index] == file)
         return;
@@ -1987,11 +2024,11 @@ void Frontend::draw_shop_themes(float alpha, float dx) {
             s.hits.push_back({ HIT_GRID_CARD * HIT_KIND + i, { art.x, art.y, art.w, art.h + 56.f } });
     }
     // The next page coming, under the last row.
-    if (m_themes.busy) {
-        const float y = S_GRID_TOP - sy + ((n + S_COLUMNS - 1) / S_COLUMNS) * S_GRID_STEP_Y + 10.f;
-        if (y < SCREEN_H)
-            draw_spinner(SCREEN_W * 0.5f + dx, y, 14.f, alpha);
-    }
+    const float y = S_GRID_TOP - sy + ((n + S_COLUMNS - 1) / S_COLUMNS) * S_GRID_STEP_Y + 10.f;
+    if (m_themes.busy && y < SCREEN_H)
+        draw_spinner(SCREEN_W * 0.5f + dx, y, 14.f, alpha);
+    else if (m_themes.failed && y < SCREEN_H)
+        m_fonts.draw("The themes could not be loaded. Is the console online?", SCREEN_W * 0.5f + dx, y + 6.f, 17.f, { 1, 1, 1, 0.6f * alpha }, Align::center);
 }
 
 void Frontend::open_theme_detail(const StoreTheme &theme) {

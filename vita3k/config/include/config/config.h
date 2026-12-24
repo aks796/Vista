@@ -262,6 +262,9 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "switch-home-accent", "aqua", switch_home_accent)                              \
     code(bool, "switch-home-bubbles", true, switch_home_bubbles)                                     \
     code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
+    code(std::string, "switch-store-sort", "", switch_store_sort)                                    \
+    code(std::string, "switch-store-kind", "", switch_store_kind)                                    \
+    code(std::string, "switch-store-unreleased", "", switch_store_unreleased)                        \
     code(std::string, "switch-offers-seen", "", switch_offers_seen)                                  \
     code(std::string, "switch-support-asked", "", switch_support_asked)                              \
     code(std::string, "switch-lossless-notice", "", switch_lossless_notice)                          \

@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <util/switch_power.h>
 #include <util/fs_remove.h>
 
 #include "switch_installer.h"
@@ -2527,6 +2528,7 @@ namespace {
 // cores, and the file the launcher's browser picked (if any).
 template <typename Install>
 void with_install_setup(s32 preferred_core, Install &&install) {
+    const SwitchStayAwake awake;
     // Faster install: enable CPU boost (overclock) for the whole install. FastLoad
     // also throttles the GPU, which is fine here - the install is crypto + SD-IO
     // bound and only paints a tiny progress UI.

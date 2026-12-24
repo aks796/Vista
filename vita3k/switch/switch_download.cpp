@@ -18,6 +18,8 @@
 #include "switch_download.h"
 #include "switch_roots.h"
 
+#include <util/switch_power.h>
+
 #include <miniz.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -42,6 +44,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 namespace switch_download {
 
@@ -407,15 +410,24 @@ struct Response {
 // Where a streamed body goes as it arrives (false stops the download).
 using Sink = std::function<bool(const uint8_t *data, size_t size)>;
 
+// For a file whose connection broke: what is there already, and whether it broke again.
+struct Resume {
+    uint64_t from = 0;
+    bool broke = false;
+};
+
 bool get_once(const Url &url, bool verified, const std::vector<std::string> &headers, bool any_status, Response &response,
-    std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink = {}) {
+    std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink, Resume &resume) {
     Connection connection;
+    resume.broke = true; // (until the server has answered, and when it stops in the middle)
     if (!connection.open(url, verified, error))
         return false;
     std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host
         + "\r\nUser-Agent: Vita3K-Switch\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
     for (const std::string &header : headers)
         request += header + "\r\n";
+    if (resume.from)
+        request += "Range: bytes=" + std::to_string(resume.from) + "-\r\n";
     request += "\r\n";
     if (!connection.write_all(request)) {
         error = "Could not send the request to " + url.host + ".";
@@ -459,10 +471,14 @@ bool get_once(const Url &url, bool verified, const std::vector<std::string> &hea
         value.erase(0, value.find_first_not_of(" \t"));
         response.headers.emplace_back(lower(line.substr(0, colon)), value);
     }
+    resume.broke = false;
     if (response.status / 100 == 3)
         return true; // the caller follows Location
 
-    if (response.status != 200 && !any_status) {
+    const bool rest = resume.from && response.status == 206
+        && response.header("content-range").starts_with("bytes " + std::to_string(resume.from) + "-");
+    uint64_t skip = rest ? 0 : resume.from; // a server without ranges sends all of it again
+    if (response.status != 200 && !rest && !any_status) {
         error = "The server answered " + std::to_string(response.status) + ".";
         return false;
     }
@@ -483,17 +499,24 @@ bool get_once(const Url &url, bool verified, const std::vector<std::string> &hea
         return false;
     }
     uint64_t received = raw.size();
+    const auto keep = [&](const uint8_t *bytes, uint64_t size) {
+        const uint64_t known = std::min(skip, size);
+        skip -= known;
+        if (size == known || sink(bytes + known, static_cast<size_t>(size - known)))
+            return true;
+        error = "It could not be written to the SD card.";
+        return false;
+    };
     if (streaming) {
-        if (!raw.empty() && !sink(raw.data(), std::min<uint64_t>(raw.size(), length))) {
-            error = "It could not be written to the SD card.";
+        if (!raw.empty() && !keep(raw.data(), std::min<uint64_t>(raw.size(), length)))
             return false;
-        }
         raw.clear();
     } else if (!chunked && length) {
         raw.reserve(length);
     }
+    const uint64_t before = rest ? resume.from : 0;
     for (;;) {
-        if (progress && !progress(received, chunked ? 0 : length)) {
+        if (progress && !progress(before + received, chunked ? 0 : before + length)) {
             error = "Stopped.";
             return false;
         }
@@ -501,17 +524,15 @@ bool get_once(const Url &url, bool verified, const std::vector<std::string> &hea
             break;
         const int n = connection.read_some(buffer, sizeof(buffer));
         if (n < 0) {
+            resume.broke = true;
             error = "The download broke off.";
             return false;
         }
         if (n == 0)
             break;
         if (streaming) {
-            const size_t keep = static_cast<size_t>(std::min<uint64_t>(n, length - received));
-            if (!sink(buffer, keep)) {
-                error = "It could not be written to the SD card.";
+            if (!keep(buffer, std::min<uint64_t>(n, length - received)))
                 return false;
-            }
         } else {
             raw.insert(raw.end(), buffer, buffer + n);
         }
@@ -523,6 +544,7 @@ bool get_once(const Url &url, bool verified, const std::vector<std::string> &hea
     }
     if (!chunked) {
         if (length && received < length) {
+            resume.broke = true;
             error = "The download broke off.";
             return false;
         }
@@ -592,8 +614,14 @@ bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progres
 
 namespace {
 bool request(const std::string &url, bool verified, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
-    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink);
+    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink, Resume &resume);
+
+bool request(const std::string &url, bool verified, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+    int &status, const Progress &progress, std::string &error, size_t max_bytes) {
+    Resume resume;
+    return request(url, verified, headers, any_status, body, status, progress, error, max_bytes, {}, resume);
 }
+} // namespace
 
 void cancel_all() {
     g_cancelled = true;
@@ -608,32 +636,54 @@ void allow_all() {
 
 bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes) {
-    return request(url, false, headers, any_status, body, status, progress, error, max_bytes, {});
+    return request(url, false, headers, any_status, body, status, progress, error, max_bytes);
 }
 
 bool https_get_verified(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes) {
     int status = 0;
-    return request(url, true, {}, false, body, status, progress, error, max_bytes, {});
+    return request(url, true, {}, false, body, status, progress, error, max_bytes);
 }
 
 bool https_download_file(const std::string &url, const std::string &path, uint64_t expected_size, const std::string &sha256,
     const Progress &progress, std::string &error) {
+    const SwitchStayAwake awake;
     const std::string part = path + ".part";
     FILE *file = std::fopen(part.c_str(), "wb");
     if (!file) {
         error = "It could not be written to the SD card.";
         return false;
     }
+    std::setvbuf(file, nullptr, _IOFBF, 1024 * 1024); // a write for each TLS record is slow on the SD card
     EVP_MD_CTX *hash = EVP_MD_CTX_new();
     EVP_DigestInit_ex(hash, EVP_sha256(), nullptr);
-    uint64_t written = 0;
-    std::vector<uint8_t> unused;
-    int status = 0;
-    bool ok = request(url, false, {}, false, unused, status, progress, error, 0, [&](const uint8_t *data, size_t size) {
+    uint64_t written = 0, whole = 0;
+    const Progress seen = [&](uint64_t done, uint64_t total) {
+        whole = total;
+        return !progress || progress(done, total);
+    };
+    const Sink write = [&](const uint8_t *data, size_t size) {
         EVP_DigestUpdate(hash, data, size);
         written += size;
         return std::fwrite(data, 1, size, file) == size;
-    });
+    };
+    bool ok = false;
+    for (int tries = 0;;) {
+        Resume resume{ written };
+        std::vector<uint8_t> unused;
+        int status = 0;
+        ok = request(url, false, {}, false, unused, status, seen, error, 0, write, resume);
+        if (ok || !written || !resume.broke)
+            break;
+        // The connection broke (Wi-Fi was away for a moment): on from there, with six tries in a row at most.
+        tries = written > resume.from ? 1 : tries + 1;
+        bool wanted = tries <= 6;
+        for (int wait = 0; wanted && wait < tries * 20; wait++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            wanted = !g_cancelled && seen(written, whole);
+        }
+        if (!wanted)
+            break;
+    }
     ok = std::fclose(file) == 0 && ok;
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int digest_size = 0;
@@ -659,14 +709,16 @@ bool https_download_file(const std::string &url, const std::string &path, uint64
         if (!ok)
             error = "It could not be written to the SD card.";
     }
-    if (!ok)
+    if (ok)
+        error.clear(); // (of a connection that broke on the way)
+    else
         std::remove(part.c_str());
     return ok;
 }
 
 namespace {
 bool request(const std::string &url, bool verified, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
-    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink) {
+    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink, Resume &resume) {
     std::string current = url;
     for (int hop = 0; hop < 6; hop++) {
         Url parsed;
@@ -679,7 +731,7 @@ bool request(const std::string &url, bool verified, const std::vector<std::strin
             return false;
         }
         Response response;
-        if (!get_once(parsed, verified, headers, any_status, response, body, progress, error, max_bytes, sink))
+        if (!get_once(parsed, verified, headers, any_status, response, body, progress, error, max_bytes, sink, resume))
             return false;
         status = response.status;
         if (response.status / 100 != 3)

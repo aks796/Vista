@@ -480,6 +480,8 @@ public:
         ok = false;
         return true;
     }
+    // Stops a job that downloads; job_finished comes soon after.
+    virtual void cancel_job() {}
     // Why the last job failed, when it says.
     virtual std::string job_message() { return {}; }
     // Games can go on the HOME menu as shortcuts of their own.

@@ -560,7 +560,7 @@ private:
     std::string port_state(int port, Color &color) const;
     // The Store's Themes page (fe_shop.inc): custom Vita themes from psvt.ovh.
     void receive_themes();
-    void themes_start(int sort, const std::string &search);
+    void themes_start(int sort, std::string search); // (a copy: it can be the shown list's own)
     void themes_want_more();
     void want_theme_art(int index);
     void theme_search();
@@ -864,6 +864,7 @@ private:
         std::vector<std::pair<int, Rect>> controls; // laid out by the last draw
         bool firmware_fetched = false; // downloaded now: installs when setup ends
         int downloading = -1; // the step whose download runs
+        bool cancelled = false; // that download, with B
         float progress = -1.f;
         std::string progress_label, error;
         std::vector<Texture> wallpapers;
@@ -926,13 +927,18 @@ private:
     bool m_store_known = false;
     std::vector<Texture> m_store_icons, m_store_icon_blur, m_store_art, m_store_art_blur;
     std::vector<char> m_store_art_asked;
+    std::vector<float> m_store_art_drawn; // when (m_time)
     Texture m_store_wall; // the Store LiveArea's backdrop (store_wall, composed by the loader)
     // The Themes page's list (the host reads it a page at a time) and the
     // themes' pictures, sharp and blurred, by their place in it.
     ThemeList m_themes;
     bool m_themes_asked = false;
+    double m_themes_retry = 0; // when a page that failed may be asked for again
     std::vector<Texture> m_theme_art, m_theme_art_blur;
     std::vector<std::string> m_theme_art_asked; // the picture file each was asked for
+    std::vector<float> m_theme_art_drawn;
+    template <typename Asked>
+    void keep_newest_art(std::vector<Texture> &sharp, std::vector<Texture> &soft, std::vector<Asked> &asked, const std::vector<float> &drawn);
     std::string m_store_wall_asked, m_store_wall_shown;
     // LiveAreas read ahead (the focused bubble's once it rests a moment, and the
     // Settings app's from the start), by app folder, so opening one shows it at once.
@@ -1138,7 +1144,12 @@ private:
         int action = 0;
         std::string target;
         float progress = -1.f; // a download's share done
+        bool cancelled = false; // with B: its end says nothing
     } m_working;
+    bool working_stops() const { // a download, which B stops
+        return m_working.active && !m_working.cancelled
+            && (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET || (m_working.action == ACT_PATCH && m_patches.job_on));
+    }
 
     bool m_done = false;
     Result m_result;
@@ -1889,7 +1900,8 @@ void Frontend::update(float dt, const Input &raw_input) {
         if (m_host.job_finished(ok)) {
             if (ok && m_setup.downloading == SETUP_SYSTEM)
                 m_setup.firmware_fetched = true;
-            m_setup.error = ok ? std::string() : m_host.job_message();
+            m_setup.error = ok || m_setup.cancelled ? std::string() : m_host.job_message();
+            m_setup.cancelled = false;
             m_setup.downloading = -1;
             m_setup.focus_id = SC_NEXT;
             if (m_host.sounds_enabled())
@@ -1903,7 +1915,10 @@ void Frontend::update(float dt, const Input &raw_input) {
     } else if (m_dialog.open) {
         handle_dialog(pressed, input);
     } else if (m_working.active) {
-        // Waiting for the host; nothing to press.
+        if ((pressed & BUTTON_B) && working_stops()) {
+            m_working.cancelled = true;
+            m_host.cancel_job();
+        }
     } else if (m_popover.open) {
         handle_popover(pressed, repeated, input);
     } else if (m_icon_picker.open) {
@@ -2161,6 +2176,8 @@ void Frontend::receive_images() {
                 if (result.extra)
                     soft[port] = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data(), false, result.extra.premultiplied);
                 store_pixels += static_cast<size_t>(result.image.width) * result.image.height + static_cast<size_t>(result.extra.width) * result.extra.height;
+                if (art)
+                    keep_newest_art(m_store_art, m_store_art_blur, m_store_art_asked, m_store_art_drawn);
             }
             continue;
         }
@@ -2177,8 +2194,10 @@ void Frontend::receive_images() {
                 if (result.extra)
                     soft = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data(), false, result.extra.premultiplied);
             };
-            if (i >= 0 && i < static_cast<int>(m_theme_art_asked.size()) && m_theme_art_asked[i] == result.path)
+            if (i >= 0 && i < static_cast<int>(m_theme_art_asked.size()) && m_theme_art_asked[i] == result.path) {
                 make(m_theme_art[i], m_theme_art_blur[i]);
+                keep_newest_art(m_theme_art, m_theme_art_blur, m_theme_art_asked, m_theme_art_drawn);
+            }
             else if (i == -2 && result.path == m_theme_detail.art_path)
                 make(m_theme_detail.art, m_theme_detail.blur);
             store_pixels += static_cast<size_t>(result.image.width) * result.image.height + static_cast<size_t>(result.extra.width) * result.extra.height;
@@ -4289,6 +4308,9 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
+    const bool cancelled = std::exchange(m_working.cancelled, false);
+    if (cancelled && !ok)
+        return;
     if (m_working.action == ACT_PATCH) {
         // The page shows the patch on or off once the host's list says so (receive_patches)
         if (!ok) {
@@ -4364,6 +4386,7 @@ void Frontend::finish_job(bool ok) {
         show_dialog("Not everything could be deleted. The details are in vista.log.");
     } else if (m_working.action == ACT_DELETE_GAME) {
         remove_app(m_working.target);
+        m_host.scan_store(); // its port isn't installed any more
     }
     m_host.scan_library();
 }
@@ -4566,8 +4589,11 @@ void Frontend::draw_hints(const std::vector<std::pair<char, const char *>> &hint
     m_look.hints(list, alpha);
 }
 void Frontend::draw_bottom(float live_amount) {
-    if (m_working.active)
+    if (m_working.active) {
+        if (working_stops())
+            draw_hints({ { 'B', "Cancel" } }, 1.f);
         return;
+    }
     if (m_question.open || m_icon_picker.t > 0.f)
         return; // its buttons say it
     if (m_menu.open || m_popover.open) {
@@ -5596,7 +5622,10 @@ void Frontend::setup_activate(int id) {
         return;
     }
     if (id == SC_BACK) {
-        if (m_setup.step > 0 && m_setup.downloading < 0) {
+        if (m_setup.downloading >= 0) {
+            m_setup.cancelled = true;
+            m_host.cancel_job();
+        } else if (m_setup.step > 0) {
             setup_step(m_setup.step - 1);
             // Back on the name's card: it has played, so it stays at its end.
             if (m_setup.step == SETUP_VISTA) {
@@ -6302,7 +6331,7 @@ void Frontend::draw_setup() {
     if (st.step > 0) {
         const Rect back{ panel.x + 40.f, fy, 150.f, 52.f };
         st.controls.push_back({ SC_BACK, back });
-        m_look.pill(back, "Back", 'B', false, false, 1.f);
+        m_look.pill(back, st.downloading >= 0 ? "Cancel" : "Back", 'B', false, false, 1.f);
         if (focused(SC_BACK))
             m_look.focus_ring(back, 26.f, 1.f);
     }

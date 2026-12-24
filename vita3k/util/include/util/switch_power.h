@@ -12,3 +12,13 @@ void switch_power_tick();
 void switch_power_update();
 // When the game ends.
 void switch_power_release();
+
+// While one exists the console does not go to sleep by itself, which would cut off Wi-Fi and USB drives:
+// downloads and installs.
+class SwitchStayAwake {
+public:
+    SwitchStayAwake();
+    ~SwitchStayAwake();
+    SwitchStayAwake(const SwitchStayAwake &) = delete;
+    SwitchStayAwake &operator=(const SwitchStayAwake &) = delete;
+};

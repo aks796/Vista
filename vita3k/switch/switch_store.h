@@ -45,12 +45,13 @@ public:
     ~StoreWorker();
 
     // The player's SteamGridDB key, for the art of ports with no picture (before scan()).
-    void set_griddb_key(const std::string &key) { m_griddb_key = key; }
+    void set_griddb_key(const std::string &key);
     void scan();
     bool take(vfe::Store &out);
     void follow(const std::string &repo, bool follow);
 
     bool start_download(const std::string &repo, const std::string &asset);
+    void cancel() { m_cancel = true; }
     bool download_finished(bool &ok);
     float progress(std::string &label);
     std::string message();
@@ -62,14 +63,14 @@ private:
     std::string art_path(const std::string &repo) const;
     std::string icon_path(const std::string &repo) const;
     void run_download(const std::string &repo, const std::string &asset);
-    template <typename Work>
-    void start(Work work);
     void publish(const vfe::Store &store);
 
     std::string m_catalog_dir, m_state_dir, m_install_dir, m_vita_dir, m_griddb_key;
     std::map<std::string, std::string> m_apps;
-    std::thread m_thread;
-    std::atomic<bool> m_stop{ false };
+    std::thread m_scan_thread, m_download_thread;
+    std::atomic<bool> m_stop{ false }, m_cancel{ false }, m_scan_again{ false };
+    bool m_scanning = false; // (m_mutex)
+    std::map<std::string, bool> m_follow_changes; // since the scan began (m_mutex)
     std::mutex m_mutex;
     vfe::Store m_store; // the last scan
     int m_published = 0, m_taken = 0;

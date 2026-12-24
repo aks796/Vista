@@ -85,6 +85,7 @@ std::map<std::string, std::vector<std::string>> read_lines(const std::string &pa
 
 void write_lines(const std::string &path, const std::map<std::string, std::vector<std::string>> &lines) {
     const std::string part = path + ".part";
+    bool written = false;
     {
         std::ofstream file(part, std::ios::trunc);
         for (const auto &[key, fields] : lines) {
@@ -93,6 +94,12 @@ void write_lines(const std::string &path, const std::map<std::string, std::vecto
                 file << '\t' << field;
             file << '\n';
         }
+        written = static_cast<bool>(file.flush());
+    }
+    if (!written) { // a full card
+        LOG_ERROR("Store: {} could not be written", path);
+        std::remove(part.c_str());
+        return;
     }
     std::remove(path.c_str());
     std::rename(part.c_str(), path.c_str());
@@ -218,25 +225,41 @@ StoreWorker::StoreWorker(std::string catalog_dir, std::string state_dir, std::st
 
 StoreWorker::~StoreWorker() {
     m_stop = true;
-    if (m_thread.joinable())
-        m_thread.join();
+    if (m_scan_thread.joinable())
+        m_scan_thread.join();
+    if (m_download_thread.joinable())
+        m_download_thread.join();
 }
 
-template <typename Work>
-void StoreWorker::start(Work work) {
-    m_stop = true;
-    if (m_thread.joinable())
-        m_thread.join();
-    m_stop = false;
-    m_thread = std::thread(std::move(work));
+void StoreWorker::set_griddb_key(const std::string &key) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_griddb_key = key;
 }
 
+// Never waits: a scan that is running starts over.
 void StoreWorker::scan() {
-    start([this] {
-        try {
-            run_scan();
-        } catch (const std::exception &e) {
-            LOG_ERROR("Store: {}", e.what());
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_scan_again = m_scanning;
+        if (m_scanning)
+            return;
+        m_scanning = true;
+    }
+    if (m_scan_thread.joinable())
+        m_scan_thread.join();
+    m_scan_thread = std::thread([this] {
+        for (;;) {
+            try {
+                run_scan();
+            } catch (const std::exception &e) {
+                LOG_ERROR("Store: {}", e.what());
+            }
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stop || !m_scan_again) {
+                m_scanning = false;
+                return;
+            }
+            m_scan_again = false;
         }
     });
 }
@@ -253,6 +276,12 @@ bool StoreWorker::take(vfe::Store &out) {
 void StoreWorker::publish(const vfe::Store &store) {
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_store = store;
+    // Watched (or not) since the scan began
+    for (vfe::StorePort &port : m_store.ports)
+        if (const auto change = m_follow_changes.find(port.repo); change != m_follow_changes.end()) {
+            port.followed = change->second;
+            port.update = port.update && port.installed;
+        }
     m_published++;
 }
 
@@ -270,6 +299,7 @@ void StoreWorker::follow(const std::string &repo, bool follow) {
                 port.followed = follow;
                 port.update = false;
             }
+        m_follow_changes[repo] = follow;
         m_published++;
     }
     if (follow)
@@ -296,14 +326,19 @@ std::string StoreWorker::icon_path(const std::string &repo) const {
 // the player's own key (none: nothing is fetched), each kept once fetched.
 // A game it has nothing for is asked about again after two weeks.
 void StoreWorker::fetch_art(vfe::Store &store) {
-    if (m_griddb_key.empty())
+    std::string key;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        key = m_griddb_key;
+    }
+    if (key.empty())
         return;
     std::error_code fs_error;
     fs::create_directories(m_state_dir + "art", fs_error);
     const time_t now = std::time(nullptr);
     int fetched = 0;
     for (vfe::StorePort &port : store.ports) {
-        if (m_stop)
+        if (m_stop || m_scan_again)
             return;
         if (port.art_whole || (!port.art.empty() && !port.prefer_official) || (port.steam_app <= 0 && port.art_search.empty()))
             continue;
@@ -311,13 +346,14 @@ void StoreWorker::fetch_art(vfe::Store &store) {
         if (file_time(none) > 0 && now - file_time(none) < 14 * 24 * 3600)
             continue;
         std::string url;
-        const int found = griddb_wide_art(m_griddb_key, port.steam_app, port.art_search, port.art_year, url);
+        const int found = griddb_wide_art(key, port.steam_app, port.art_search, port.art_year, url);
         if (found == GRIDDB_NO_KEY || found == GRIDDB_NO_NET) {
             LOG_INFO("Store: no art from SteamGridDB now ({})", found == GRIDDB_NO_KEY ? "the key was refused" : "not online");
             return;
         }
         if (found != GRIDDB_OK || !griddb_download(url, path)) {
-            if (FILE *f = std::fopen(none.c_str(), "w"))
+            FILE *const f = found == GRIDDB_NOT_FOUND ? std::fopen(none.c_str(), "w") : nullptr;
+            if (f)
                 std::fclose(f);
             continue;
         }
@@ -333,7 +369,7 @@ void StoreWorker::fetch_art(vfe::Store &store) {
     fs::create_directories(m_state_dir + "icons", fs_error);
     int icons = 0;
     for (vfe::StorePort &port : store.ports) {
-        if (m_stop)
+        if (m_stop || m_scan_again)
             return;
         if (!port.icon.empty() || (port.steam_app <= 0 && port.art_search.empty()))
             continue;
@@ -341,11 +377,12 @@ void StoreWorker::fetch_art(vfe::Store &store) {
         if (file_time(none) > 0 && now - file_time(none) < 14 * 24 * 3600)
             continue;
         std::string url;
-        const int found = griddb_square_art(m_griddb_key, port.steam_app, port.art_search, port.art_year, url);
+        const int found = griddb_square_art(key, port.steam_app, port.art_search, port.art_year, url);
         if (found == GRIDDB_NO_KEY || found == GRIDDB_NO_NET)
             return;
         if (found != GRIDDB_OK || !griddb_download(url, path)) {
-            if (FILE *f = std::fopen(none.c_str(), "w"))
+            FILE *const f = found == GRIDDB_NOT_FOUND ? std::fopen(none.c_str(), "w") : nullptr;
+            if (f)
                 std::fclose(f);
             continue;
         }
@@ -359,6 +396,10 @@ void StoreWorker::fetch_art(vfe::Store &store) {
 
 void StoreWorker::run_scan() {
     vfe::Store store;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_follow_changes.clear();
+    }
     // The catalog.
     try {
         const YAML::Node root = YAML::LoadFile(m_catalog_dir + "ports.json");
@@ -480,13 +521,13 @@ void StoreWorker::run_scan() {
         const auto followed = followed_lines.find(port.repo);
         port.followed = followed != followed_lines.end();
         if (!title_id.empty()) {
-            port.installed = true;
             const time_t written = file_time(m_apps[title_id] + "/eboot.bin");
+            port.installed = written > 0; // (it can have been deleted since the start)
             const auto noted = ledger_lines.find(port.repo);
             const bool exact = noted != ledger_lines.end() && noted->second.size() >= 3 && noted->second[1] == title_id
                 && written + 120 >= static_cast<time_t>(std::atoll(noted->second[2].c_str()));
             if (exact)
-                port.update = !port.tag.empty() && noted->second[0] != port.tag;
+                port.update = port.installed && !port.tag.empty() && noted->second[0] != port.tag;
             else
                 port.update = written > 0 && parse_time(port.published) > written + 3600;
         } else if (port.followed) {
@@ -537,7 +578,7 @@ void StoreWorker::run_scan() {
     int asked = 0;
     bool changed = false, answered = false;
     for (const vfe::StorePort &port : store.ports) {
-        if (m_stop)
+        if (m_stop || m_scan_again)
             return;
         if (!port.installed && !port.followed)
             continue;
@@ -584,6 +625,7 @@ void StoreWorker::run_scan() {
 bool StoreWorker::start_download(const std::string &repo, const std::string &asset) {
     m_done = false;
     m_ok = false;
+    m_cancel = false;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_progress = -1.f;
@@ -591,7 +633,9 @@ bool StoreWorker::start_download(const std::string &repo, const std::string &ass
         m_message.clear();
         m_output.clear();
     }
-    start([this, repo, asset] {
+    if (m_download_thread.joinable())
+        m_download_thread.join();
+    m_download_thread = std::thread([this, repo, asset] {
         try {
             run_download(repo, asset);
         } catch (const std::exception &e) {
@@ -629,7 +673,7 @@ void StoreWorker::run_download(const std::string &repo, const std::string &asset
             const std::lock_guard<std::mutex> lock(m_mutex);
             m_progress = total ? static_cast<float>(done) / static_cast<float>(total) : -1.f;
             m_label = label;
-            return !m_stop.load();
+            return !m_stop && !m_cancel;
         },
         message);
     if (!ok) {

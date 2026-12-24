@@ -79,6 +79,7 @@ public:
 
     // Jobs: a patch put on a game (downloaded and installed) or taken off.
     bool start(const std::string &title_id, const std::string &patch_id, bool on);
+    void cancel() { m_cancel = true; }
     bool finished(bool &ok);
     float progress(std::string &label);
     std::string message();
@@ -97,7 +98,7 @@ private:
     std::string m_bundled, m_state_dir, m_vita_dir, m_patch_dir;
     std::map<std::string, Game> m_games;
     std::thread m_scan_thread, m_job_thread;
-    std::atomic<bool> m_stop{ false }, m_scanning{ false };
+    std::atomic<bool> m_stop{ false }, m_cancel{ false }, m_scanning{ false };
     std::mutex m_mutex;
     std::vector<PatchListEntry> m_list; // Vista's list as last read (guarded by m_mutex)
     vfe::GamePatches m_patches;

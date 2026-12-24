@@ -88,6 +88,7 @@ public:
     bool take(vfe::ThemeList &out);
 
     bool start_download(const std::string &theme_line);
+    void cancel() { m_cancel = true; }
     bool download_finished(bool &ok);
     float progress(std::string &label);
     std::string message();
@@ -101,7 +102,7 @@ private:
 
     std::string m_cache_dir, m_install_dir;
     std::thread m_list_thread, m_download_thread;
-    std::atomic<bool> m_stop{ false };
+    std::atomic<bool> m_stop{ false }, m_cancel{ false };
     std::mutex m_mutex;
     std::condition_variable m_wake;
     // The list as asked for (m_generation counts new lists) and as read so far.

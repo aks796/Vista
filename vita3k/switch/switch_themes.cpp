@@ -604,6 +604,7 @@ bool ThemeWorker::start_download(const std::string &theme_line) {
         m_download_thread.join();
     m_done = false;
     m_ok = false;
+    m_cancel = false;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_progress = -1.f;
@@ -637,7 +638,7 @@ void ThemeWorker::run_download(const vfe::StoreTheme &theme) {
             const std::lock_guard<std::mutex> lock(m_mutex);
             m_progress = total ? static_cast<float>(done) / static_cast<float>(total) : -1.f;
             m_label = label;
-            return !m_stop.load();
+            return !m_stop && !m_cancel;
         },
         message);
     if (!ok) {
