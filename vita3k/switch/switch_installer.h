@@ -65,6 +65,10 @@ void run_switch_installer(EmuEnvState &emuenv);
 // keeps the screen and the applet's messages going).
 void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui);
 
+// Removes what installs and downloads that were cut off have left (closed from the HOME
+// menu, a full card); a game they had set aside goes back when it is missing.
+void switch_clean_up_installs(const EmuEnvState &emuenv);
+
 // The folders an so_loader port's .vpk brings to ux0:data (its game data), for
 // the Library to say so.
 std::vector<std::string> switch_port_data_folders(const std::string &vpk_path);

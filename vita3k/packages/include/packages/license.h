@@ -59,6 +59,8 @@ struct License {
 
 bool validate_zrif(const std::string &zRIF);
 bool open_license(const fs::path &license_path, SceNpDrmLicense &license_buf);
+// The content a license file is for, empty when it is not a license.
+std::string license_content_id(const fs::path &license_path);
 fs::path find_title_license(const fs::path &vita_fs_path, const std::string &title_id);
 bool copy_license(EmuEnvState &emuenv, const fs::path &license_path);
 bool create_license(EmuEnvState &emuenv, const std::string &zRIF);

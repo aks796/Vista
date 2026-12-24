@@ -263,6 +263,10 @@ bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, co
         remove_path_checked(title_id_dst, "failed NoNpDrm output");
         return false;
     }
+    if (!decrypted_sizes_match(title_id_src, title_id_dst)) {
+        remove_path_checked(title_id_dst, "truncated NoNpDrm output");
+        return false;
+    }
 
     if (!emuenv.app_info.app_category.contains("gp") && !copy_license(emuenv, drmlicpath)) {
         remove_path_checked(title_id_dst, "uncommitted NoNpDrm output");
@@ -297,6 +301,10 @@ bool decrypt_install_nonpdrm_from(EmuEnvState &emuenv, const fs::path &drmlicpat
 
     if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg, pfs_progress) < 0) {
         remove_path_checked(title_id_dst, "failed NoNpDrm output");
+        return false;
+    }
+    if (!decrypted_sizes_match(title_id_src, title_id_dst)) {
+        remove_path_checked(title_id_dst, "truncated NoNpDrm output");
         return false;
     }
 
@@ -568,6 +576,16 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     if (!remove_path_checked(fs_utils::path_concat(path, "_dec"), "stale decrypted PKG staging directory"))
         return false;
 
+    // What is left of them when this ends early (a full card, a damaged package) goes.
+    const struct Leftovers {
+        std::vector<fs::path> paths;
+        ~Leftovers() {
+            std::error_code ignored;
+            for (const fs::path &path : paths)
+                fs_utils::remove_path(path, ignored);
+        }
+    } leftovers{ { path, commit_staged_path, fs_utils::path_concat(path, "_dec") } };
+
     auto decrypt_aes_ctr = [&](uint64_t offset, unsigned char *data, size_t size) {
         if (size > static_cast<size_t>(INT_MAX))
             return false;
@@ -744,30 +762,20 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
         return false;
     }
 
-    if (is_patch) {
-        bool app_exists = false;
-        if (!path_exists_checked(install_final_path, "base app", app_exists))
-            return false;
-        if (app_exists && !fs_utils::copy_directory_contents(install_final_path, commit_staged_path)) {
-            LOG_ERROR("Failed to stage base app '{}' for update", install_final_path);
-            return false;
-        }
-        if (!fs_utils::copy_directory_contents(title_id_src, commit_staged_path)) {
-            LOG_ERROR("Failed to overlay staged update '{}'", title_id_src);
-            return false;
-        }
-        if (!remove_path_checked(title_id_src, "decrypted patch staging directory"))
-            return false;
-    }
-
     // Apps and patches require a durable license before their directory swap.
     if ((type == PkgType::PKG_TYPE_VITA_APP || is_patch) && !create_license(emuenv, zRIF))
         return false;
 
-    if (!commit_staged_replace(install_final_path, commit_staged_path, backup_path))
+    // A patch's files take the place of the game's: a copy of the whole game would take minutes and its
+    // size again on the card. Cut off here, the package still waits and is installed again.
+    if (is_patch ? !fs_utils::move_directory_contents(title_id_src, install_final_path)
+                 : !commit_staged_replace(install_final_path, commit_staged_path, backup_path)) {
+        LOG_ERROR("Failed to put '{}' in its place", install_final_path);
         return false;
+    }
 
     if (is_patch) {
+        remove_path_checked(title_id_src, "decrypted patch staging directory");
         fs_utils::remove_path(content_final_path, fs_error);
         if (fs_error)
             LOG_WARN("Update installed, but failed to remove legacy patch directory '{}': {}", content_final_path, fs_error.message());

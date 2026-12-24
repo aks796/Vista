@@ -764,8 +764,8 @@ bool PatchWorker::install(const PatchListEntry &entry, const std::string &title_
     done.source = entry.source;
     // The files it has for the game: where each goes (under vita/) and what writes it there
     std::vector<std::pair<std::string, std::function<bool(const std::string &)>>> files;
-    const auto copy = [&](const fs::path &from) {
-        return [&ec, from](const std::string &target) { return fs::copy_file(from, target, fs::copy_options::overwrite_existing, ec); };
+    const auto copy = [](const fs::path &from) {
+        return [from](const std::string &target) { return fs_utils::copy_file(from, target); };
     };
     struct Zip {
         mz_zip_archive archive{};
@@ -818,7 +818,7 @@ bool PatchWorker::install(const PatchListEntry &entry, const std::string &title_
             if (extracted) {
                 files.emplace_back(rel, [&ec, from = extracted->files[i]](const std::string &target) {
                     fs::rename(from, target, ec);
-                    return !ec || fs::copy_file(from, target, fs::copy_options::overwrite_existing, ec);
+                    return !ec || fs_utils::copy_file(from, target);
                 });
             } else if (zip.archive.m_zip_mode == MZ_ZIP_MODE_READING) {
                 files.emplace_back(rel, [&zip, i](const std::string &target) {

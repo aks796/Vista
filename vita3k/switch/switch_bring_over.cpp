@@ -33,17 +33,23 @@ const fs::path NX_VITA = NX_ROOT / "vita";
 const char *const SYSTEM_PARTITIONS[] = { "os0", "pd0", "sa0", "tm0", "vd0", "vs0" };
 const fs::path COMPILER = "ur0/data/libshacccg.suprx";
 
-std::vector<fs::path> children_of(const fs::path &dir) {
-    std::vector<fs::path> out;
+// (An entry's kind comes with its folder's listing; asking for it is five requests to the SD card.)
+std::vector<fs::directory_entry> children_of(const fs::path &dir) {
+    std::vector<fs::directory_entry> out;
     std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return out;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (!name.empty() && name[0] != '.') // .DS_Store and the like stay
-            out.push_back(it->path());
+            out.push_back(*it);
     }
     return out;
+}
+
+std::set<std::string> names_in(const fs::path &dir) {
+    std::set<std::string> names;
+    for (const fs::directory_entry &child : children_of(dir))
+        names.insert(child.path().filename().string());
+    return names;
 }
 
 bool is_dir(const fs::path &path) {
@@ -51,22 +57,23 @@ bool is_dir(const fs::path &path) {
     return fs::is_directory(path, ec);
 }
 
+bool is_dir(const fs::directory_entry &entry) {
+    std::error_code ec;
+    return entry.is_directory(ec);
+}
+
 bool present(const fs::path &path) {
     std::error_code ec;
     return fs::exists(path, ec);
 }
 
-// Whether `to` lacks anything of `from`: all of it, or (`depth` levels down,
-// in a folder both have) one of its entries.
-bool lacks(const fs::path &from, const fs::path &to, int depth) {
-    if (!present(to))
-        return true;
-    if (depth <= 0 || !is_dir(from) || !is_dir(to))
+// Whether `to` lacks an entry of the folder `from`, which it has too.
+bool lacks_some(const fs::directory_entry &from, const fs::path &to) {
+    if (!is_dir(from))
         return false;
-    for (const fs::path &child : children_of(from))
-        if (lacks(child, to / child.filename(), depth - 1))
-            return true;
-    return false;
+    const std::set<std::string> there = names_in(to);
+    const std::vector<fs::directory_entry> children = children_of(from.path());
+    return std::any_of(children.begin(), children.end(), [&](const fs::directory_entry &child) { return !there.contains(child.path().filename().string()); });
 }
 
 // Whether an entry stays in Vita3K-nx, by its name (a title ID, or a trophy set's ID).
@@ -80,14 +87,15 @@ using LeftFn = std::function<bool(const std::string &)>;
 // counts what could not be.
 int move_missing(const fs::path &from, const fs::path &to, int depth, bool dry, int &failed, const LeftFn &left = {}, int id_level = -1) {
     int moved = 0;
-    for (const fs::path &child : children_of(from)) {
+    for (const fs::directory_entry &entry : children_of(from)) {
+        const fs::path &child = entry.path();
         const std::string name = child.filename().string();
         if (id_level == 0 && left && left(name))
             continue;
         const fs::path target = to / child.filename();
         std::error_code ec;
         if (!present(target)) {
-            if (id_level > 0 && left && is_dir(child)) {
+            if (id_level > 0 && left && is_dir(entry)) {
                 // Not whole: what stays is somewhere inside.
                 if (!dry)
                     fs::create_directories(target, ec);
@@ -105,7 +113,7 @@ int move_missing(const fs::path &from, const fs::path &to, int depth, bool dry, 
                 }
             }
             moved++;
-        } else if (depth > 0 && is_dir(child) && is_dir(target)) {
+        } else if (depth > 0 && is_dir(entry) && is_dir(target)) {
             moved += move_missing(child, target, depth - 1, dry, failed, left, id_level - 1);
         }
     }
@@ -119,15 +127,14 @@ bool copy_missing(const fs::path &from, const fs::path &to, int &failed) {
     if (is_dir(from)) {
         fs::create_directories(to, ec);
         bool ok = true;
-        for (const fs::path &child : children_of(from))
-            ok = copy_missing(child, to / child.filename(), failed) && ok;
+        for (const fs::directory_entry &child : children_of(from))
+            ok = copy_missing(child.path(), to / child.path().filename(), failed) && ok;
         return ok;
     }
     if (present(to))
         return true;
-    if (!fs::copy_file(from, to, ec) || ec) {
-        LOG_WARN("Bring over: could not copy {} to {}: {}", from.string(), to.string(), ec.message());
-        fs::remove(to, ec); // no half file
+    if (!fs_utils::copy_file(from, to)) {
+        LOG_WARN("Bring over: could not copy {} to {}", from.string(), to.string());
         failed++;
         return false;
     }
@@ -136,9 +143,9 @@ bool copy_missing(const fs::path &from, const fs::path &to, int &failed) {
 
 // The trophy sets a game has (its sce_sys/trophy/<NP communication ID>), by set.
 void trophy_sets_of(const fs::path &app, const std::string &title_id, std::map<std::string, std::string> &owner) {
-    for (const fs::path &set : children_of(app / "sce_sys/trophy"))
+    for (const fs::directory_entry &set : children_of(app / "sce_sys/trophy"))
         if (is_dir(set))
-            owner.emplace(set.filename().string(), title_id);
+            owner.emplace(set.path().filename().string(), title_id);
 }
 
 } // namespace
@@ -158,34 +165,51 @@ BringOverPlan vita3k_nx_plan(const fs::path &vista_vita) {
         t.id = id;
         return t;
     };
-    for (const fs::path &app : children_of(nx / "app"))
-        if (is_dir(app) && !present(vista / "app" / app.filename()))
-            title(app.filename().string()).game = true;
-    for (const fs::path &patch : children_of(nx / "patch"))
-        if (is_dir(patch) && !present(vista / "patch" / patch.filename()))
-            title(patch.filename().string()).update = true;
-    for (const fs::path &addons : children_of(nx / "addcont"))
-        if (is_dir(addons) && lacks(addons, vista / "addcont" / addons.filename(), 1))
-            title(addons.filename().string()).addons = true;
-    for (const fs::path &kind : children_of(nx / "license")) // app/, addcont/...
-        for (const fs::path &licence : children_of(kind))
-            if (lacks(licence, vista / "license" / kind.filename() / licence.filename(), 1))
-                title(licence.filename().string()).licences = true;
-    for (const fs::path &save : children_of(nx / "user/00/savedata"))
-        if (!present(vista / "user/00/savedata" / save.filename()))
-            title(save.filename().string()).save = true;
+    const std::vector<fs::directory_entry> nx_apps = children_of(nx / "app"), vista_apps = children_of(vista / "app");
+    // Each entry of `from`, and whether `to` has it.
+    const auto compare = [](const fs::path &from, const fs::path &to, const auto &with) {
+        const std::set<std::string> there = names_in(to);
+        for (const fs::directory_entry &entry : children_of(from)) {
+            const std::string name = entry.path().filename().string();
+            with(entry, name, there.contains(name));
+        }
+    };
+    compare(nx / "app", vista / "app", [&](const fs::directory_entry &app, const std::string &id, bool here) {
+        if (!here && is_dir(app))
+            title(id).game = true;
+    });
+    compare(nx / "patch", vista / "patch", [&](const fs::directory_entry &patch, const std::string &id, bool here) {
+        if (!here && is_dir(patch))
+            title(id).update = true;
+    });
+    compare(nx / "addcont", vista / "addcont", [&](const fs::directory_entry &addons, const std::string &id, bool here) {
+        if (is_dir(addons) && (!here || lacks_some(addons, vista / "addcont" / id)))
+            title(id).addons = true;
+    });
+    for (const fs::directory_entry &kind : children_of(nx / "license")) { // app/, addcont/...
+        const fs::path to = vista / "license" / kind.path().filename();
+        compare(kind.path(), to, [&](const fs::directory_entry &licence, const std::string &id, bool here) {
+            if (!here || lacks_some(licence, to / id))
+                title(id).licences = true;
+        });
+    }
+    compare(nx / "user/00/savedata", vista / "user/00/savedata", [&](const fs::directory_entry &, const std::string &id, bool here) {
+        if (!here)
+            title(id).save = true;
+    });
 
     // Trophy sets go with the game that has them, from either side.
-    std::map<std::string, std::string> owner;
-    for (const fs::path &app : children_of(nx / "app"))
-        trophy_sets_of(app, app.filename().string(), owner);
-    for (const fs::path &app : children_of(vista / "app"))
-        trophy_sets_of(app, app.filename().string(), owner);
     std::set<std::string> sets;
     for (const char *part : { "conf", "data" })
-        for (const fs::path &set : children_of(nx / "user/00/trophy" / part))
-            if (!present(vista / "user/00/trophy" / part / set.filename()))
-                sets.insert(set.filename().string());
+        compare(nx / "user/00/trophy" / part, vista / "user/00/trophy" / part, [&](const fs::directory_entry &, const std::string &set, bool here) {
+            if (!here)
+                sets.insert(set);
+        });
+    std::map<std::string, std::string> owner;
+    if (!sets.empty())
+        for (const auto *apps : { &nx_apps, &vista_apps })
+            for (const fs::directory_entry &app : *apps)
+                trophy_sets_of(app.path(), app.path().filename().string(), owner);
     for (const std::string &set : sets) {
         const auto found = owner.find(set);
         if (found != owner.end())
@@ -206,9 +230,7 @@ BringOverPlan vita3k_nx_plan(const fs::path &vista_vita) {
     // Games first, then what comes for games Vista already has.
     std::stable_sort(plan.titles.begin(), plan.titles.end(), [](const BringOverTitle &a, const BringOverTitle &b) { return a.game > b.game; });
 
-    for (const fs::path &data : children_of(nx / "data"))
-        if (!present(vista / "data" / data.filename()))
-            plan.data++;
+    compare(nx / "data", vista / "data", [&](const fs::directory_entry &, const std::string &, bool here) { plan.data += here ? 0 : 1; });
     return plan;
 }
 

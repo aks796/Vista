@@ -1239,6 +1239,7 @@ void Frontend::load() {
     for (int i = 1; i < KIND_COUNT; i++)
         if (store_kind == KIND_KEYS[i])
             m_shop.kind = i;
+    rebuild_rows(); // the installed games, until the scan knows the rest
     m_host.scan_library();
     m_host.scan_store();
     m_host.scan_patches();
@@ -3782,7 +3783,13 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
         return;
     }
     if ((pressed & BUTTON_Y) && waiting_files() > 0) {
-        act(ACT_INSTALL_ALL);
+        // (Y also opens the Library: pressed twice, it would install at once)
+        uint64_t bytes = 0;
+        for (const LibraryItem &item : m_library.pending)
+            bytes += item.download ? 0 : item.size;
+        m_menu.target.clear();
+        m_menu.name.clear();
+        ask("Install everything", std::to_string(waiting_files()) + "  ·  " + size_text(bytes), "Install", ACT_INSTALL_ALL, false);
         return;
     }
     const int count = static_cast<int>(m_rows.size());

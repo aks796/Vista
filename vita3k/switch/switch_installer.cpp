@@ -808,6 +808,8 @@ static std::vector<std::string> app_icons(const EmuEnvState &emuenv, const std::
 // screen's Library keeps it.
 struct ArchiveLook {
     std::string title, title_id, icon;
+    uint64_t bytes = 0; // needed on the card to install it
+    bool replaces = false; // a game: the copy installed goes first
 };
 static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
     ArchiveLook look;
@@ -825,12 +827,15 @@ static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
     }
     int best = -1, sfo = -1;
     size_t best_length = 0, sfo_length = 0;
+    bool encrypted = false;
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
     for (mz_uint i = 0; i < count; i++) {
         mz_zip_archive_file_stat stat;
         if (!mz_zip_reader_file_stat(&zip, i, &stat))
             continue;
         const std::string name = stat.m_filename;
+        look.bytes += stat.m_uncomp_size;
+        encrypted |= name.ends_with("sce_sys/package/work.bin");
         if (name.ends_with("sce_sys/icon0.png") && (best < 0 || name.size() < best_length)) {
             best = static_cast<int>(i);
             best_length = name.size();
@@ -848,8 +853,11 @@ static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
         if (sfo::get_param_info(info, buffer, sys_lang)) {
             look.title = info.app_title;
             look.title_id = info.app_title_id;
+            look.replaces = !info.app_category.contains("gp") && info.app_category != "ac";
         }
     }
+    if (encrypted) // decrypted into a second copy
+        look.bytes *= 2;
     if (fs::is_regular_file(out, error)) {
         look.icon = out.string();
     } else if (void *data = best >= 0 ? mz_zip_reader_extract_to_heap(&zip, best, &size, 0) : nullptr) {
@@ -866,16 +874,57 @@ static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
     return look;
 }
 
+// A work.bin or .rif, or another .bin (ROMs and the like are too) that turns out to be one.
+static bool is_license(const fs::path &file) {
+    const std::string name = lower(file.filename().string());
+    return name == "work.bin" || name.ends_with(".rif") || (name.ends_with(".bin") && !license_content_id(file).empty());
+}
+
+static uint64_t folder_bytes(const fs::path &folder) {
+    uint64_t total = 0;
+    std::error_code ec, entry_ec;
+    for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(entry_ec)) {
+            const uintmax_t size = it->file_size(entry_ec);
+            total += entry_ec ? 0 : size;
+        }
+    return total;
+}
+
+// What to say when `needed` bytes don't fit on the SD card, else empty. `replaced` goes before they are written.
+static std::string space_problem(const fs::path &card, uint64_t needed, const fs::path &replaced = {}) {
+    std::error_code error;
+    const auto space = fs::space(card, error);
+    needed += 64ull * 1024 * 1024;
+    if (error) {
+        LOG_WARN("Installer: could not read the free space: {}", error.message());
+        return {};
+    }
+    if (space.available >= needed || (!replaced.empty() && space.available + folder_bytes(replaced) >= needed))
+        return {};
+    const auto gib = [](uint64_t bytes) { return fmt::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024 * 1024)); };
+    return "SKIPPED: not enough free space. Needs " + gib(needed) + " free while installing, the SD card has " + gib(space.available) + ".";
+}
+
 static bool replace_folder(const fs::path &source, const fs::path &destination);
 static bool folder_paths_overlap(const fs::path &source, const fs::path &destination);
 
-static bool copy_tree_with_progress(const fs::path &source, const fs::path &destination, InstallerUI &ui, bool merge = false) {
+// `problem`: why it was not started, for the player.
+static bool copy_tree_with_progress(const fs::path &source, const fs::path &destination, InstallerUI &ui, std::string &problem, bool merge = false) {
     std::error_code ec;
     const fs::path staged = merge ? destination : destination.parent_path() / ("." + destination.filename().string() + ".copying");
     if (folder_paths_overlap(source, staged)) {
         LOG_ERROR("Installer: source overlaps the copy destination '{}': '{}'", staged.string(), source.string());
         return false;
     }
+    const struct Leftovers { // (once it is in its place there are none)
+        fs::path path;
+        ~Leftovers() {
+            std::error_code ignored;
+            if (!path.empty())
+                fs_utils::remove_path(path, ignored);
+        }
+    } leftovers{ merge ? fs::path() : staged };
     if (!merge) {
         fs_utils::remove_path(staged, ec);
         if (ec)
@@ -885,11 +934,12 @@ static bool copy_tree_with_progress(const fs::path &source, const fs::path &dest
     if (ec)
         return false;
 
+    // (An entry's kind is in its folder's listing, its size is five requests to the SD card.)
     uint64_t total = 0;
     for (fs::recursive_directory_iterator it(source, ec), end; !ec && it != end; it.increment(ec)) {
         ui.progress(0);
-        if (fs::is_regular_file(it->path(), ec)) {
-            const auto size = fs::file_size(it->path(), ec);
+        if (it->is_regular_file(ec)) {
+            const auto size = it->file_size(ec);
             if (ec)
                 break;
             total += size;
@@ -899,21 +949,21 @@ static bool copy_tree_with_progress(const fs::path &source, const fs::path &dest
         LOG_ERROR("Installer: cannot read source folder: {}", ec.message());
         return false;
     }
+    problem = space_problem(staged, total);
+    if (!problem.empty())
+        return false;
 
     uint64_t done = 0;
     std::vector<char> chunk(4u * 1024 * 1024);
     for (fs::recursive_directory_iterator it(source, ec), end; !ec && it != end; it.increment(ec)) {
         const fs::path relative = it->path().lexically_relative(source);
         const fs::path target = staged / relative;
-        if (fs::is_directory(it->path(), ec)) {
+        if (it->is_directory(ec)) {
             fs::create_directories(target, ec);
             if (ec)
                 break;
             continue;
         }
-        fs::create_directories(target.parent_path(), ec);
-        if (ec)
-            break;
         std::ifstream in(it->path(), std::ios::binary);
         std::ofstream out(target, std::ios::binary | std::ios::trunc);
         if (!in || !out) {
@@ -1012,6 +1062,19 @@ static bool folder_paths_overlap(const fs::path &source, const fs::path &destina
     return true;
 }
 
+// Renames what has been installed so that it doesn't wait any more: <name>.installed, or
+// <name>.2.installed when an earlier one was kept. Where it is now.
+static fs::path mark_installed(const fs::path &path) {
+    std::error_code ec;
+    fs::path marked = path.string() + ".installed";
+    for (int i = 2; i < 100 && fs::exists(marked, ec); i++)
+        marked = path.string() + "." + std::to_string(i) + ".installed";
+    fs::rename(path, marked, ec);
+    if (ec)
+        LOG_WARN("Installer: could not mark {} installed ({})", path.string(), ec.message());
+    return ec ? path : marked;
+}
+
 // Returns 1 on success, 0 when skipped, and -1 on failure.
 static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &folder, bool extracted = false) {
     ui.item("Folder", folder.filename().string(), {}, {});
@@ -1047,6 +1110,7 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
     const bool in_place = app_exists && normalize_folder_path(folder) == normalize_folder_path(app_dir);
 
     bool ok = false;
+    std::string problem;
     try {
         const fs::path destination = is_app ? app_dir
             : info.app_category == "ac" ? emuenv.vita_fs_path / "ux0/addcont" / info.app_title_id / info.app_content_id.substr(20)
@@ -1080,17 +1144,17 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
             if (is_app && fs::is_regular_file(work_bin, ec)) {
                 emuenv.app_info = info;
                 ui.step("Decrypting");
-                ok = decrypt_install_nonpdrm_from(emuenv, work_bin, folder, app_dir,
-                    [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
+                problem = space_problem(emuenv.vita_fs_path, folder_bytes(folder));
+                ok = problem.empty() && decrypt_install_nonpdrm_from(emuenv, work_bin, folder, app_dir, [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
                 if (!ok)
-                    ui.note("FAILED: NoNpDrm decryption failed - see the log");
+                    ui.note(problem.empty() ? "FAILED: NoNpDrm decryption failed - see the log" : problem);
             } else if (is_app && fs::exists(folder / "sce_pfs", ec)) {
                 ui.note("FAILED: encrypted dump without sce_sys/package/work.bin");
             } else if (is_app) {
                 ui.step("Installing");
-                ok = extracted ? replace_folder(folder, app_dir) : copy_tree_with_progress(folder, app_dir, ui);
+                ok = extracted ? replace_folder(folder, app_dir) : copy_tree_with_progress(folder, app_dir, ui, problem);
                 if (!ok)
-                    ui.note("FAILED: could not copy the folder - see the log");
+                    ui.note(problem.empty() ? "FAILED: could not copy the folder - see the log" : problem);
             } else {
                 emuenv.app_info = info;
                 const bool is_patch = info.app_category.contains("gp");
@@ -1103,23 +1167,23 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
                 const bool encrypted = fs::exists(folder / "sce_pfs") || fs::is_regular_file(work_bin);
                 if (encrypted && fs::is_regular_file(license)) {
                     ui.step("Decrypting");
-                    ok = decrypt_install_nonpdrm_from(emuenv, license, folder, destination,
-                        [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
+                    problem = space_problem(emuenv.vita_fs_path, folder_bytes(folder));
+                    ok = problem.empty() && decrypt_install_nonpdrm_from(emuenv, license, folder, destination, [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
                 } else if (encrypted) {
                     ui.note("FAILED: no license available to decrypt this content");
                     return -1;
                 } else {
                     ui.step("Copying");
-                    ok = copy_tree_with_progress(folder, destination, ui);
+                    ok = copy_tree_with_progress(folder, destination, ui, problem);
                 }
                 if (ok && is_patch) {
                     ui.step("Applying the update");
-                    ok = copy_tree_with_progress(destination, app_dir, ui, true);
+                    ok = fs_utils::move_directory_contents(destination, app_dir);
                     if (ok)
                         fs_utils::remove_path(destination);
                 }
                 if (!ok)
-                    ui.note("FAILED (see the log)");
+                    ui.note(problem.empty() ? "FAILED (see the log)" : problem);
             }
         }
     } catch (const std::exception &e) {
@@ -1445,8 +1509,12 @@ static bool move_port_data(EmuEnvState &emuenv, InstallerUI &ui, const fs::path 
         LOG_WARN("Installer: could not move {} ({}), copying it", folder.string(), ec.message());
     }
     ui.step("Copying its data");
-    if (!copy_tree_with_progress(folder, destination, ui, true))
+    std::string problem;
+    if (!copy_tree_with_progress(folder, destination, ui, problem, true)) {
+        if (!problem.empty())
+            LOG_ERROR("Installer: {}: {}", folder.string(), problem);
         return false;
+    }
     if (staged)
         fs_utils::remove_path(folder);
     return true;
@@ -1563,12 +1631,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         // A dump waiting in install/ (picked in the Library) is marked like the
         // files there once it is in, so it does not wait again.
         if (!result.quit && result.problem.empty() && result.failed == 0 && result.installed > 0 && is_staging_folder(target.parent_path())
-            && !is_staging_folder(target)) {
-            std::error_code ec;
-            fs::rename(target, target.string() + ".installed", ec);
-            if (ec)
-                LOG_WARN("Installer: could not mark {} installed ({})", target.string(), ec.message());
-        }
+            && !is_staging_folder(target))
+            mark_installed(target);
         bundle_done(ui, result);
         return;
     }
@@ -1635,7 +1699,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             push_unique(pups, p);
         else if (fn == "libshacccg.suprx")
             push_unique(shader_compilers, p);
-        else if (fn == "work.bin" || ext == ".rif" || ext == ".bin")
+        else if (is_license(p))
             push_unique(licenses, p);
         else if (ext == ".pkg")
             push_unique(pkgs, p);
@@ -1658,9 +1722,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 for (const auto &entry : fs::directory_iterator(install_dir)) {
                     if (!entry.is_regular_file())
                         continue;
-                    const std::string fn = lower(entry.path().filename().string());
-                    const std::string ext = lower(entry.path().extension().string());
-                    if (fn == "work.bin" || ext == ".rif" || ext == ".bin")
+                    if (is_license(entry.path()))
                         licenses.push_back(entry.path());
                 }
             }
@@ -1877,7 +1939,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     const std::string ext = lower(it->path().extension().string());
                     if (leaf == "work.bin" || ext == ".rif") {
                         license_beside = true;
-                        break;
+                        push_unique(licenses, it->path());
                     }
                 }
                 if (!license_beside
@@ -1935,12 +1997,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // subfolders) are marked .installed or offered for deletion. Files on USB,
     // SMB, or custom user scan folders are never modified.
     const auto mark_done = [&is_staged](const fs::path &p) -> fs::path {
-        if (!is_staged(p))
-            return p;
-        const fs::path dst = p.string() + ".installed";
-        std::error_code ec;
-        fs::rename(p, dst, ec);
-        return ec ? p : dst;
+        return is_staged(p) ? mark_installed(p) : p;
     };
     const auto app_already_installed = [&emuenv](const std::string &title_id) {
         if (title_id.empty())
@@ -1988,14 +2045,14 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         std::error_code ec;
         const fs::path destination = emuenv.vita_fs_path / "ur0/data/libshacccg.suprx";
         fs::create_directories(destination.parent_path(), ec);
-        if (fs::copy_file(compiler, destination, fs::copy_options::overwrite_existing, ec) && !ec) {
+        if (fs_utils::copy_file(compiler, destination)) {
             ui.note("OK");
             items_ok++;
             const fs::path done = mark_done(compiler);
             if (is_staged(done))
                 to_delete.push_back(done);
         } else {
-            ui.note("FAILED: cannot copy it to ur0:data (" + ec.message() + ")");
+            ui.note("FAILED: cannot copy it to ur0:data");
             items_failed++;
         }
     }
@@ -2150,23 +2207,15 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 pkg_failed = true;
                 return;
             }
-            {
-                // Extraction and decryption keep two copies of the contents on the
-                // card until the end, and the decrypt step does not notice a full card.
-                std::error_code space_error;
-                const uint64_t pkg_bytes = fs::file_size(pkg, space_error);
-                const auto space = fs::space(emuenv.vita_fs_path, space_error);
-                const uint64_t needed = pkg_bytes * 2 + 64ull * 1024 * 1024;
-                if (space_error)
-                    LOG_WARN("Installer: could not read free space for {}: {}", pkg.filename().string(), space_error.message());
-                else if (space.available < needed) {
-                    const auto gib = [](uint64_t bytes) { return fmt::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024 * 1024)); };
-                    LOG_ERROR("Installer: {} needs {} free, the SD card has {}", pkg.filename().string(), gib(needed), gib(space.available));
-                    ui.note("SKIPPED: not enough free space. Needs " + gib(needed) + " free while installing, the SD card has " + gib(space.available) + ".");
-                    items_failed++;
-                    pkg_failed = true;
-                    return;
-                }
+            // Extraction and decryption keep two copies of the contents on the
+            // card until the end, and the decrypt step does not notice a full card.
+            std::error_code size_error;
+            const uintmax_t pkg_bytes = fs::file_size(pkg, size_error);
+            if (const std::string problem = space_problem(emuenv.vita_fs_path, size_error ? 0 : pkg_bytes * 2); !problem.empty()) {
+                ui.note(problem);
+                items_failed++;
+                pkg_failed = true;
+                return;
             }
             std::string zrif = find_pkg_zrif(pkg, emuenv.vita_fs_path);
             if (zrif.empty())
@@ -2264,6 +2313,13 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             ui.item(kind, title.empty() ? archive.stem().string() : title,
                 look.title_id.empty() ? archive.filename().string() : look.title_id, icons);
             ui.step("Installing");
+            const fs::path replaced = look.replaces && !look.title_id.empty() ? emuenv.vita_fs_path / "ux0/app" / look.title_id : fs::path();
+            if (const std::string problem = space_problem(emuenv.vita_fs_path, look.bytes, replaced); !problem.empty()) {
+                ui.note(problem);
+                items_failed++;
+                pkg_failed = true;
+                return;
+            }
         }
         try {
             float content_total = 0.f;
@@ -2362,10 +2418,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     if (is_staged(done))
                         to_delete.push_back(done);
                     // A port's own folder is done with too.
-                    if (!is_staging_folder(own_folder) && is_staging_folder(own_folder.parent_path())) {
-                        std::error_code ec;
-                        fs::rename(own_folder, own_folder.string() + ".installed", ec);
-                    }
+                    if (!is_staging_folder(own_folder) && is_staging_folder(own_folder.parent_path()))
+                        mark_installed(own_folder);
                 } else {
                     pkg_failed = true;
                 }
@@ -2416,10 +2470,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             ui.note(result.problem);
             items_failed++;
         } else if (result.failed == 0 && result.installed > 0 && is_staging_folder(folder.parent_path()) && !is_staging_folder(folder)) {
-            std::error_code ec;
-            fs::rename(folder, folder.string() + ".installed", ec);
-            if (ec)
-                LOG_WARN("Installer: could not mark {} installed ({})", folder.string(), ec.message());
+            mark_installed(folder);
         }
     }
     install_extracted_folders(extra_folders);
@@ -2636,6 +2687,55 @@ std::vector<std::string> switch_scan_folders() {
     }
 #endif
     return folders;
+}
+
+void switch_clean_up_installs(const EmuEnvState &emuenv) {
+    const auto entries = [](const fs::path &folder) {
+        std::vector<fs::directory_entry> found;
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            found.push_back(*it);
+        return found;
+    };
+    const auto is_one_of = [](const std::string &name, std::initializer_list<const char *> ends) {
+        return name.starts_with(".") && std::any_of(ends.begin(), ends.end(), [&](const char *end) { return name.ends_with(end); });
+    };
+    const auto clean = [&](const fs::path &folder) {
+        for (const fs::directory_entry &entry : entries(folder)) {
+            const std::string name = entry.path().filename().string();
+            std::error_code ec;
+            std::string game; // whose copy it is, set aside while a new one took its place
+            if (is_one_of(name, { ".pkg-backup", ".decrypt-backup" })) {
+                game = name.substr(1, name.rfind('.') - 1);
+            } else if (name.starts_with(".install-backup-")) {
+                vfs::FileBuffer param;
+                sfo::SfoAppInfo info;
+                if (fs_utils::read_data(entry.path() / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, emuenv.cfg.sys_lang))
+                    game = info.app_title_id;
+            } else if (!is_one_of(name, { ".pkg-installing", ".pkg-extracting", ".decrypting", ".copying", "_dec" })) {
+                continue;
+            }
+            if (!game.empty() && !fs::exists(folder / game, ec)) {
+                LOG_WARN("Installer: {} is missing, its backup goes back", game);
+                fs::rename(entry.path(), folder / game, ec);
+                continue;
+            }
+            LOG_INFO("Installer: removing {}, left by an install that was cut off", entry.path().string());
+            fs_utils::remove_path(entry.path(), ec);
+        }
+    };
+    const fs::path ux0 = emuenv.vita_fs_path / "ux0";
+    for (const char *kind : { "app", "patch", "theme" })
+        clean(ux0 / kind);
+    for (const fs::directory_entry &addons : entries(ux0 / "addcont"))
+        clean(addons.path());
+    for (const std::string &folder : switch_install_folders())
+        for (const fs::directory_entry &entry : entries(folder)) {
+            const std::string name = entry.path().filename().string();
+            std::error_code ec;
+            if (name.starts_with(".7z-") || (name.ends_with(".part") && entry.is_regular_file(ec)))
+                fs_utils::remove_path(entry.path(), ec);
+        }
 }
 
 void make_switch_install_folders() {

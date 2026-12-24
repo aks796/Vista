@@ -73,6 +73,9 @@ void InstallReport::finish(const std::string &title, const std::string &text, bo
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_state.finished = true;
     m_state.success = success;
+    // What did not install comes first: its reasons are what there is to read.
+    std::stable_partition(m_state.rows.begin(), m_state.rows.end(),
+        [](const Row &row) { return row.outcome == Outcome::failed || row.outcome == Outcome::skipped; });
     m_state.finish_title = title;
     m_state.finish_text = text;
 }
@@ -138,7 +141,9 @@ constexpr float BAR_H = 8.f;
 // Finished things, under the card.
 constexpr float ROWS_Y = CARD.y + CARD.h + 30.f;
 constexpr float ROW_H = 42.f;
+constexpr float ROW_TALL_H = 62.f; // its text on a second line
 constexpr int ROWS_SHOWN = 4;
+constexpr float ROWS_BOTTOM = ROWS_Y + ROW_H * ROWS_SHOWN;
 
 const Color WHITE{ 1, 1, 1, 1 };
 const Color SHADOW{ 0, 0, 0, 0.55f };
@@ -173,7 +178,10 @@ std::string app_dir_of(const std::string &icon) {
     return b == std::string::npos ? std::string() : icon.substr(0, b);
 }
 
+// (Plain letters only: a word with others would get only some of its capitals.)
 std::string upper(std::string text) {
+    if (std::any_of(text.begin(), text.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
+        return text;
     for (char &c : text)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return text;
@@ -216,6 +224,10 @@ private:
     void draw_finished(float alpha);
     void draw_bar(float alpha);
     void draw_rows();
+    void draw_all_rows();
+    void draw_row(const InstallReport::Row &row, float y, float height, float alpha);
+    float row_height(const InstallReport::Row &row);
+    int last_first_row();
     void draw_question();
     void draw_hints(const std::vector<std::pair<char, std::string>> &hints, float alpha);
     void draw_button(char letter, float cx, float cy, float alpha);
@@ -258,6 +270,12 @@ private:
     float m_shown = 0;
     float m_bar_visible = 0;
 
+    // Once all is done, the rows from this one on: Up, Down or a finger moves them.
+    int m_first_row = 0;
+    float m_repeat = 0;
+    float m_drag_y = 0;
+    bool m_rows_dragged = false;
+
     size_t m_rows_seen = 0;
     std::vector<float> m_row_t;
 
@@ -295,6 +313,7 @@ void InstallScreen::run() {
     }
     if (!m_options.cache_dir.empty())
         m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
+    m_mixer.set_bundle_file(m_options.sounds_file);
     m_host.start_audio(m_mixer);
     play(Sound::open);
     double last = m_host.seconds();
@@ -431,13 +450,32 @@ void InstallScreen::update(float dt, const Input &input) {
     const uint32_t pressed = input.held & ~m_held;
     m_held = input.held;
     bool tapped = false;
+    const bool rows_move = m_state.finished && !m_state.asking;
     if (input.touching) {
+        if (!m_touch_was) {
+            m_drag_y = input.touch_y;
+            m_rows_dragged = false;
+        }
         m_touch_x = input.touch_x;
         m_touch_y = input.touch_y;
+        if (const float moved = m_drag_y - input.touch_y; rows_move && std::fabs(moved) >= ROW_H) {
+            m_first_row += moved > 0.f ? 1 : -1;
+            m_drag_y = input.touch_y;
+            m_rows_dragged = true;
+        }
     } else if (m_touch_was) {
-        tapped = true;
+        tapped = !m_rows_dragged;
     }
     m_touch_was = input.touching;
+    if (rows_move) {
+        const uint32_t way = input.held & (BUTTON_UP | BUTTON_DOWN);
+        m_repeat = way ? m_repeat - dt : 0.f;
+        if (way && m_repeat <= 0.f) {
+            m_first_row += way & BUTTON_DOWN ? 1 : -1;
+            m_repeat = pressed & way ? 0.4f : 0.09f;
+        }
+        m_first_row = std::clamp(m_first_row, 0, last_first_row());
+    }
 
     if (m_state.asking && m_question_t > 0.6f) {
         if ((pressed & BUTTON_A) || (tapped && inside(m_yes_pill, m_touch_x, m_touch_y))) {
@@ -527,8 +565,6 @@ void InstallScreen::draw_header() {
                                           : "Install";
     m_fonts.draw(title, HEADER_X, HEADER_Y + 2.f, 30.f, SHADOW, Align::left, true);
     m_fonts.draw(title, HEADER_X, HEADER_Y, 30.f, WHITE, Align::left, true);
-    if (!m_options.install_dir.empty())
-        m_fonts.draw(m_options.install_dir, HEADER_X, HEADER_Y + 30.f, 17.f, { 1, 1, 1, 0.5f });
 }
 
 void InstallScreen::draw_glass(const Rect &rect, float radius, float alpha) {
@@ -597,7 +633,7 @@ void InstallScreen::draw_working(float alpha) {
     // What it is, its name and its title ID.
     float y = CARD.y + 66.f + rise;
     if (!m_state.kind.empty())
-        m_fonts.draw(upper(m_state.kind), TEXT_X, y, 15.f, accent_light().with_alpha(0.95f * a), Align::left, true);
+        m_fonts.draw(upper(std::string(m_lang(m_state.kind))), TEXT_X, y, 15.f, accent_light().with_alpha(0.95f * a), Align::left, true);
     y += 40.f;
     const std::string title = m_state.title.empty() ? std::string("Getting ready") : m_state.title;
     m_fonts.draw(title, TEXT_X, y + 2.f, 30.f, SHADOW.with_alpha(a), Align::left, true, TEXT_W);
@@ -706,7 +742,60 @@ void InstallScreen::draw_badge(Outcome outcome, float cx, float cy, float size, 
     }
 }
 
+float InstallScreen::row_height(const InstallReport::Row &row) {
+    const float name_w = std::min(420.f, m_fonts.measure(row.name, 18.f, true));
+    return !row.name.empty() && name_w + 14.f + m_fonts.measure(row.text, 17.f) > CARD.w - 96.f ? ROW_TALL_H : ROW_H;
+}
+
+// The furthest the rows move: the last one is at the bottom.
+int InstallScreen::last_first_row() {
+    float height = 0.f;
+    int first = static_cast<int>(m_state.rows.size());
+    while (first > 0 && (height += row_height(m_state.rows[first - 1])) <= ROWS_BOTTOM - ROWS_Y + 1.f)
+        first--;
+    return first;
+}
+
+void InstallScreen::draw_row(const InstallReport::Row &row, float y, float height, float a) {
+    const bool tall = height > ROW_H;
+    const float cx = CARD.x + 40.f;
+    draw_badge(row.outcome, cx, y + ROW_H * 0.5f, 24.f, a);
+    float x = cx + 28.f;
+    const float base = y + ROW_H * 0.5f + m_fonts.cap_height(18.f, true) * 0.5f;
+    const float right = CARD.x + CARD.w - 28.f;
+    if (!row.name.empty()) {
+        const float name_w = m_fonts.draw(row.name, x, base, 18.f, WHITE.with_alpha(a), Align::left, true, tall ? right - x : std::min(420.f, right - x));
+        if (!tall)
+            x += name_w + 14.f;
+    }
+    if (!row.text.empty() && x < right - 40.f)
+        m_look.text_shadowed(row.text, x, tall ? base + 23.f : base, tall ? 16.f : 17.f, { 1, 1, 1, (m_state.finished ? 0.9f : 0.62f) * a }, Align::left,
+            false, right - x);
+}
+
+void InstallScreen::draw_all_rows() {
+    const int count = static_cast<int>(m_state.rows.size()), last = last_first_row();
+    const float a = ease_out(m_finish_t);
+    float y = ROWS_Y;
+    int i = std::min(m_first_row, last);
+    for (; i < count; i++) {
+        const float height = row_height(m_state.rows[i]);
+        if (y + height > ROWS_BOTTOM + 1.f)
+            break;
+        draw_row(m_state.rows[i], y, height, a);
+        y += height;
+    }
+    if (last > 0) {
+        const float view_h = ROWS_BOTTOM - ROWS_Y, bar_h = std::max(36.f, view_h * static_cast<float>(count - last) / static_cast<float>(count));
+        m_gfx.rounded_rect({ CARD.x + CARD.w - 8.f, ROWS_Y + (view_h - bar_h) * m_first_row / static_cast<float>(last), 4.f, bar_h }, 2.f, { 1, 1, 1, 0.3f * a });
+    }
+}
+
 void InstallScreen::draw_rows() {
+    if (m_state.finished) {
+        draw_all_rows();
+        return;
+    }
     // The newest few, the newest at the bottom; older ones move up and out.
     const size_t count = m_state.rows.size();
     const size_t first = count > ROWS_SHOWN ? count - ROWS_SHOWN : 0;
@@ -719,16 +808,7 @@ void InstallScreen::draw_rows() {
         const bool newest = i + 1 == count;
         const float y = ROWS_Y + slot * ROW_H + (newest ? (1.f - t) * 16.f : 0.f);
         const float age = static_cast<float>(count - 1 - i);
-        const float a = t * enter * (1.f - 0.16f * age);
-        const float cx = CARD.x + 40.f;
-        draw_badge(row.outcome, cx, y + ROW_H * 0.5f, 24.f, a);
-        float x = cx + 28.f;
-        const float base = y + ROW_H * 0.5f + m_fonts.cap_height(18.f, true) * 0.5f;
-        const float right = CARD.x + CARD.w - 28.f;
-        if (!row.name.empty())
-            x += m_fonts.draw(row.name, x, base, 18.f, WHITE.with_alpha(a), Align::left, true, std::min(420.f, right - x)) + 14.f;
-        if (!row.text.empty() && x < right - 40.f)
-            m_fonts.draw(row.text, x, base, 17.f, { 1, 1, 1, 0.62f * a }, Align::left, false, right - x);
+        draw_row(row, y, ROW_H, t * enter * (1.f - 0.16f * age));
     }
 }
 

@@ -86,6 +86,14 @@ bool open_license(const fs::path &license_path, SceNpDrmLicense &license_buf) {
     return false;
 }
 
+std::string license_content_id(const fs::path &license_path) {
+    SceNpDrmLicense license_buf{};
+    std::string content_id;
+    if (!open_license(license_path, license_buf) || !extract_license_content_id(license_buf, content_id))
+        return {};
+    return content_id;
+}
+
 fs::path find_title_license(const fs::path &vita_fs_path, const std::string &title_id) {
     if (title_id.empty())
         return {};

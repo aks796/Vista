@@ -122,6 +122,43 @@ bool read_data(const fs::path &path, std::vector<uint8_t> &data) { return read_d
 bool read_data(const fs::path &path, std::vector<int8_t> &data) { return read_data<int8_t>(path, data); }
 bool read_data(const fs::path &path, std::vector<char> &data) { return read_data<char>(path, data); }
 
+#ifdef __SWITCH__
+static bool copy_data(const fs::path &src_path, const fs::path &dst_path, std::vector<char> &buffer) {
+    std::ifstream in(src_path, std::ios::in | std::ios::binary);
+    std::ofstream out(dst_path, std::ios::out | std::ios::binary | std::ios::trunc);
+    if (!in.is_open() || !out.is_open())
+        return false;
+    while (in) {
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto count = in.gcount();
+        if (count > 0)
+            out.write(buffer.data(), count);
+        if (!out)
+            return false;
+    }
+    out.close();
+    return !in.bad() && !out.fail();
+}
+#endif
+
+bool copy_file(const fs::path &src_path, const fs::path &dst_path) {
+    std::error_code error;
+#ifdef __SWITCH__
+    std::vector<char> buffer(1024 * 1024);
+    const fs::path part = path_concat(dst_path, ".part");
+    if (copy_data(src_path, part, buffer)) {
+        fs::remove(dst_path, error); // (a rename does not replace a file)
+        fs::rename(part, dst_path, error);
+        if (!error)
+            return true;
+    }
+    fs::remove(part, error);
+    return false;
+#else
+    return fs::copy_file(src_path, dst_path, fs::copy_options::overwrite_existing, error);
+#endif
+}
+
 bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path, const fs::copy_options options) {
     try {
         if (!fs::is_directory(src_path))
@@ -147,33 +184,35 @@ bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path,
             } else if (fs::is_regular_file(src)) {
                 fs::create_directories(output_path.parent_path());
 #ifdef __SWITCH__
-                {
-                    std::ifstream in(src.path(), std::ios::in | std::ios::binary);
-                    std::ofstream out(output_path, std::ios::out | std::ios::binary | std::ios::trunc);
-                    if (!in.is_open() || !out.is_open())
-                        return false;
-                    while (in) {
-                        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-                        const auto count = in.gcount();
-                        if (count > 0)
-                            out.write(buffer.data(), count);
-                        if (!out)
-                            return false;
-                    }
-                    if (in.bad() || !out.good())
-                        return false;
-                    out.flush();
-                    const bool write_succeeded = out.good();
-                    out.close();
-                    if (!write_succeeded || out.fail())
-                        return false;
-                }
+                if (!copy_data(src.path(), output_path, buffer))
+                    return false;
 #else
                 fs::copy_file(src.path(), output_path, options);
 #endif
             }
         }
 
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+bool move_directory_contents(const fs::path &src_path, const fs::path &dst_path) {
+    try {
+        std::vector<fs::path> files; // (all of them first: a folder is not read while its files go)
+        fs::create_directories(dst_path);
+        for (const auto &src : fs::recursive_directory_iterator(src_path)) {
+            const fs::path relative = src.path().lexically_relative(src_path);
+            if (src.is_directory())
+                fs::create_directories(dst_path / relative);
+            else
+                files.push_back(relative);
+        }
+        for (const fs::path &file : files) {
+            fs::remove(dst_path / file); // (a rename does not replace a file on the Switch)
+            fs::rename(src_path / file, dst_path / file);
+        }
         return true;
     } catch (const std::exception &) {
         return false;

@@ -110,6 +110,11 @@ bool dump_data(const fs::path &path, const void *data, const std::streamsize siz
 bool read_data(const fs::path &path, std::vector<uint8_t> &data);
 bool read_data(const fs::path &path, std::vector<int8_t> &data);
 bool read_data(const fs::path &path, std::vector<char> &data);
+// Copies a file over another; when it fails the other one is as it was. (std::filesystem::copy_file
+// can't on the Switch, which has no fchmod: it leaves an empty file.)
+bool copy_file(const fs::path &src_path, const fs::path &dst_path);
+// Puts everything in src_path in its place in dst_path, over what is there, without copying (on one drive).
+bool move_directory_contents(const fs::path &src_path, const fs::path &dst_path);
 bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path, fs::copy_options options = fs::copy_options::overwrite_existing);
 // Removes a file or a directory tree like fs::remove_all, giving its directories and files write access first so read only ones go too
 std::uintmax_t remove_tree(const fs::path &path, std::error_code &error);

@@ -1122,6 +1122,13 @@ fs::path dump_content(const fs::path &root, unsigned max_depth = 3, const std::a
     return {};
 }
 
+// (Before RC14, installing the player's own copy left an empty file.)
+bool compiler_installed(const fs::path &vita_fs) {
+    std::error_code error;
+    const uintmax_t size = fs::file_size(vita_fs / "ur0/data/libshacccg.suprx", error);
+    return !error && size > 0;
+}
+
 // How much a folder holds. The sizes are in the folders' listings: asking for each
 // file's is five requests, and the thousands of a few games kept the system's file
 // service (on core 3) busy for a minute.
@@ -1524,6 +1531,7 @@ private:
 
     void worker_loop() {
         switch_use_background_storage();
+        switch_clean_up_installs(m_emuenv);
         for (;;) {
             bool do_job = false;
             bool do_scan = false;
@@ -1560,6 +1568,10 @@ private:
                 m_job_done = true;
             } else if (do_scan) {
                 run_scan();
+                // Broken off for a job (and not to let a drive go): again after it.
+                const std::lock_guard<std::mutex> lock(m_work_mutex);
+                if (m_job_pending && m_abort_scan)
+                    m_scan_pending = true;
             }
         }
     }
@@ -2240,7 +2252,7 @@ private:
         error.clear();
         const bool compiler_waits = std::any_of(library.pending.begin(), library.pending.end(),
             [](const vfe::LibraryItem &i) { return i.kind == "System"; });
-        if (!compiler_waits && !fs::exists(m_emuenv.vita_fs_path / "ur0/data/libshacccg.suprx", error)) {
+        if (!compiler_waits && !compiler_installed(m_emuenv.vita_fs_path)) {
             vfe::LibraryItem item;
             item.path = SWITCH32_DOWNLOAD_SHADER_COMPILER;
             item.kind = "System";
@@ -2489,6 +2501,13 @@ private:
         bool ok = remove_tree(app);
         ok &= remove_tree(ux0 / "patch" / target);
         ok &= remove_tree(ux0 / "addcont" / target);
+        // Its caches, icon, name and settings. The license stays: with it, a new install needs no work.bin.
+        for (const fs::path &left : { m_emuenv.cache_path / "shaders" / target, m_emuenv.cache_path / "shaders-deko3d" / target,
+                 fs::path(VITA3K_SWITCH_SD_DIR "cache/icons") / target, fs::path(SWITCH32_ICONS_DIR + target + ".png"),
+                 m_emuenv.config_path / "config" / ("config_" + it->second + ".xml") })
+            remove_tree(left);
+        if (!chosen_name(target).empty())
+            set_chosen_name(target, {});
         // Its HOME menu shortcut would start nothing now.
         if (switch_shortcut_exists(target) && !switch_shortcut_remove(target))
             LOG_WARN("Library: {}'s HOME menu shortcut could not be removed", target);
@@ -3772,10 +3791,7 @@ public:
                 return false;
         return true;
     }
-    bool shader_compiler_installed() override {
-        std::error_code error;
-        return fs::exists(m_emuenv.vita_fs_path / "ur0/data/libshacccg.suprx", error);
-    }
+    bool shader_compiler_installed() override { return compiler_installed(m_emuenv.vita_fs_path); }
     std::string user_name() override { return m_emuenv.io.user_name; }
     void set_user_name(const std::string &name) override { rename_user(name); }
     std::string app_icon(const std::string &title_id) override { return chosen_icon(title_id); }
@@ -4525,7 +4541,7 @@ public:
             m_report.finish("Nothing was installed",
                 "Vitamin dumps don't run in Vista or Vita3K. Dump the game again on a Vita with NoNpDrm or FAGDec.", false);
         } else {
-            m_report.finish("Nothing was installed", "The reasons are above. The details are in sdmc:/switch/vista/vista.log.", false);
+            m_report.finish("Nothing was installed", "The reasons are below. The details are in sdmc:/switch/vista/vista.log.", false);
         }
     }
 
@@ -4613,7 +4629,7 @@ void *download_thread(void *argument) {
         report.finish("Installation complete", "Homebrew made with vitaGL can compile its shaders now.", true);
     } else {
         report.result(vfe::Outcome::failed, "Shader compiler", error);
-        report.finish("Nothing was installed", "The reason is above. You can try again from the Library.", false);
+        report.finish("Nothing was installed", "The reason is below. You can try again from the Library.", false);
     }
     if (auto logger = spdlog::default_logger())
         logger->flush();
@@ -4675,7 +4691,7 @@ void *bring_over_thread(void *argument) {
     if (!c.any() && c.failed == 0)
         report.finish("Nothing to bring over", "Vita3K-nx has nothing that Vista does not have already.", true);
     else if (c.failed > 0)
-        report.finish("Partly moved", "The reasons are above. The details are in sdmc:/switch/vista/vista.log.", false);
+        report.finish("Partly moved", "The reasons are below. The details are in sdmc:/switch/vista/vista.log.", false);
     else if (!job.choice.left.empty() || !job.choice.data)
         report.finish("Moved to Vista", "What you did not choose stays in Vita3K-nx, with its own settings, covers and caches.", true);
     else
