@@ -585,6 +585,7 @@ private:
     void open_setup(bool over_screen = false);
     void prepare_setup();
     void close_setup();
+    void look_at_system_software();
     void setup_step(int step);
     // A step that is skipped (Xenosphere's when it is there, Vita3K-nx's when it
     // has nothing to bring over).
@@ -850,6 +851,7 @@ private:
         SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510, SC_NX_TILE = 1000 };
     struct Setup {
         bool open = false;
+        bool from_settings = false; // B leaves it on its first step
         float t = 0.f;
         float cover = 1.f; // the screen under it fading into the wallpaper, first (from Settings)
         bool prepare_pending = false; // made once that has
@@ -863,6 +865,7 @@ private:
         int focus_id = SC_NEXT;
         std::vector<std::pair<int, Rect>> controls; // laid out by the last draw
         bool firmware_fetched = false; // downloaded now: installs when setup ends
+        bool fw_installed = false, fw_waiting = false, compiler = false; // looked at on each step
         int downloading = -1; // the step whose download runs
         bool cancelled = false; // that download, with B
         float progress = -1.f;
@@ -1397,6 +1400,8 @@ Result Frontend::run() {
         m_frame_quads += quads;
         log_slow_frames(now, drawn_from - now, presented_from - drawn_from, m_host.seconds() - presented_from, draws);
     }
+    if (m_settings.open) // closed from the HOME menu
+        close_settings();
     m_host.stop_audio();
     unload();
     m_fonts.shutdown();
@@ -1901,6 +1906,7 @@ void Frontend::update(float dt, const Input &raw_input) {
         if (m_host.job_finished(ok)) {
             if (ok && m_setup.downloading == SETUP_SYSTEM)
                 m_setup.firmware_fetched = true;
+            look_at_system_software();
             m_setup.error = ok || m_setup.cancelled ? std::string() : m_host.job_message();
             m_setup.cancelled = false;
             m_setup.downloading = -1;
@@ -5384,6 +5390,7 @@ void Frontend::open_setup(bool over_screen) {
     m_setup = {};
     m_setup.open = true;
     m_setup_shown = true;
+    m_setup.from_settings = over_screen;
     if (over_screen) {
         // Its making takes a moment (the wallpapers' tiles, the icons, Vita3K-nx's
         // folder on the card): done once the screen has gone, so nothing stands
@@ -5535,6 +5542,12 @@ void Frontend::close_setup() {
     m_setup.loaded = false;
 }
 
+void Frontend::look_at_system_software() {
+    m_setup.fw_installed = m_host.system_software_installed();
+    m_setup.fw_waiting = m_host.system_software_waiting();
+    m_setup.compiler = m_host.shader_compiler_installed();
+}
+
 void Frontend::setup_step(int step) {
     // Xenosphere's step shows only when it is missing, Vita3K-nx's only when it
     // has something to bring over.
@@ -5548,10 +5561,10 @@ void Frontend::setup_step(int step) {
     m_setup.anim = 0.f;
     m_setup.error.clear();
     m_setup.controls.clear();
+    look_at_system_software();
     // Where the A button starts: the thing to do on the step.
-    const bool system_done = m_host.system_software_installed() || m_host.system_software_waiting() || m_setup.firmware_fetched
-        || nx_brings(BRING_OVER_FIRMWARE);
-    const bool compiler_done = m_host.shader_compiler_installed() || nx_brings(BRING_OVER_COMPILER);
+    const bool system_done = m_setup.fw_installed || m_setup.fw_waiting || m_setup.firmware_fetched || nx_brings(BRING_OVER_FIRMWARE);
+    const bool compiler_done = m_setup.compiler || nx_brings(BRING_OVER_COMPILER);
     if ((step == SETUP_SYSTEM && !system_done) || (step == SETUP_COMPILER && !compiler_done))
         m_setup.online = m_host.online();
     if (step == SETUP_ART) {
@@ -5632,6 +5645,14 @@ void Frontend::setup_activate(int id) {
         if (m_setup.downloading >= 0) {
             m_setup.cancelled = true;
             m_host.cancel_job();
+        } else if (m_setup.step == 0 && m_setup.from_settings) {
+            m_setup.open = false;
+            m_lang.load(m_options.lang_dirs, m_host.system_language());
+            live_language_changed();
+            apply_theme();
+            m_mixer.set_music(m_look.theme().music);
+            if (sound)
+                m_mixer.play(Sound::back);
         } else if (m_setup.step > 0) {
             setup_step(m_setup.step - 1);
             // Back on the name's card: it has played, so it stays at its end.
@@ -5913,9 +5934,9 @@ void Frontend::draw_setup() {
 
     // Its words.
     std::string title, text;
-    const bool fw_installed = m_host.system_software_installed();
-    const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
-    const bool compiler = m_host.shader_compiler_installed();
+    const bool fw_installed = st.fw_installed;
+    const bool fw_ready = st.firmware_fetched || st.fw_waiting;
+    const bool compiler = st.compiler;
     // Or chosen to come over from Vita3K-nx.
     const bool fw_coming = nx_brings(BRING_OVER_FIRMWARE), compiler_coming = nx_brings(BRING_OVER_COMPILER);
     switch (st.step) {
@@ -6335,7 +6356,7 @@ void Frontend::draw_setup() {
 
     // The footer: back, where in the setup, and on.
     const float fy = panel.y + panel.h - 92.f;
-    if (st.step > 0) {
+    if (st.step > 0 || st.from_settings) {
         const Rect back{ panel.x + 40.f, fy, 150.f, 52.f };
         st.controls.push_back({ SC_BACK, back });
         m_look.pill(back, st.downloading >= 0 ? "Cancel" : "Back", 'B', false, false, 1.f);

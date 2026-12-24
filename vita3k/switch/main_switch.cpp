@@ -66,6 +66,8 @@
 #include <util/switch_overlay.h>
 
 #include <fmt/format.h>
+#include <stb_image.h>
+#include <stb_image_write.h>
 
 #include <algorithm>
 #include <cctype>
@@ -76,6 +78,7 @@
 #include <atomic>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <ctime>
 #include <cstring>
 #include <malloc.h>
@@ -1122,6 +1125,23 @@ fs::path dump_content(const fs::path &root, unsigned max_depth = 3, const std::a
     return {};
 }
 
+// A SteamGridDB icon can be 1024 pixels wide. The home screen shows it at 124, and
+// decodes each chosen one before its first frame.
+void shrink_icon(const std::string &path) {
+    constexpr int SIDE = 256;
+    int width = 0, height = 0, channels = 0;
+    if (!stbi_info(path.c_str(), &width, &height, &channels) || std::max(width, height) <= SIDE)
+        return;
+    const vfe::Image icon = vfe::fitted(vfe::load_image(path), SIDE);
+    const std::string part = path + ".part";
+    if (icon && stbi_write_png(part.c_str(), icon.width, icon.height, 4, icon.rgba.data(), icon.width * 4)) {
+        std::remove(path.c_str());
+        std::rename(part.c_str(), path.c_str());
+    } else {
+        std::remove(part.c_str());
+    }
+}
+
 // (Before RC14, installing the player's own copy left an empty file.)
 bool compiler_installed(const fs::path &vita_fs) {
     std::error_code error;
@@ -1532,6 +1552,9 @@ private:
     void worker_loop() {
         switch_use_background_storage();
         switch_clean_up_installs(m_emuenv);
+        for (const auto &[title_id, path] : m_app_paths) // (chosen before RC14)
+            if (const std::string icon = chosen_icon(title_id); !icon.empty())
+                shrink_icon(icon);
         for (;;) {
             bool do_job = false;
             bool do_scan = false;
@@ -2434,6 +2457,8 @@ private:
                 if (!ok)
                     fail("The HOME Menu shortcut kept its old icon: " + shortcut_error);
             }
+            if (!url.empty())
+                shrink_icon(path);
             LOG_INFO("Icons: {} uses {}", id, url.empty() ? std::string("its own icon") : url);
             return true;
         }
@@ -3326,7 +3351,7 @@ public:
         m_patches = std::make_unique<PatchWorker>((emuenv.static_assets_path / "data/patches/patches.json").string(), VITA3K_SWITCH_SD_DIR "patches/",
             emuenv.vita_fs_path.string(), emuenv.patch_path.string(), std::move(patch_games));
         std::vector<std::string> installed;
-        for (const VitaThemeFiles &theme : installed_vita_themes(emuenv.vita_fs_path))
+        for (const VitaThemeFiles &theme : vita_themes())
             installed.push_back(theme.title);
         m_themes->set_installed(installed);
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
@@ -3431,6 +3456,12 @@ public:
         vita_theme_look(theme);
         return theme;
     }
+    // Read once: a theme that is installed starts Vista again, and deleting one clears this.
+    const std::vector<VitaThemeFiles> &vita_themes() {
+        if (!m_vita_themes)
+            m_vita_themes = installed_vita_themes(m_emuenv.vita_fs_path);
+        return *m_vita_themes;
+    }
     void vita_theme_look(vfe::Theme &theme) override {
         theme.page_wallpapers.clear();
         theme.page_text_colors.clear();
@@ -3439,7 +3470,7 @@ public:
         theme.vita_accent.clear();
         if (theme.wallpaper == "game" || vfe::is_builtin_wallpaper(theme.wallpaper))
             return;
-        for (const VitaThemeFiles &files : installed_vita_themes(m_emuenv.vita_fs_path))
+        for (const VitaThemeFiles &files : vita_themes())
             if (!files.backgrounds.empty() && files.backgrounds.front() == theme.wallpaper) {
                 theme.page_wallpapers = files.backgrounds;
                 theme.page_text_colors = files.text_colors;
@@ -3544,8 +3575,9 @@ public:
         if (done && m_theme_delete) {
             // The Store's Themes no longer mark it installed.
             m_theme_delete = false;
+            m_vita_themes.reset();
             std::vector<std::string> installed;
-            for (const VitaThemeFiles &theme : installed_vita_themes(m_emuenv.vita_fs_path))
+            for (const VitaThemeFiles &theme : vita_themes())
                 installed.push_back(theme.title);
             m_themes->set_installed(installed);
         }
@@ -3582,7 +3614,7 @@ public:
             return t;
         };
         const std::string known = low(m_themes->known_title(wanted.id)), site = low(wanted.title);
-        const std::vector<VitaThemeFiles> themes = installed_vita_themes(m_emuenv.vita_fs_path);
+        const std::vector<VitaThemeFiles> &themes = vita_themes();
         auto it = std::find_if(themes.begin(), themes.end(), [&](const VitaThemeFiles &t) { return !known.empty() && low(t.title) == known; });
         if (it == themes.end())
             it = std::find_if(themes.begin(), themes.end(), [&](const VitaThemeFiles &t) { return low(t.title) == site; });
@@ -3888,6 +3920,8 @@ public:
         return static_cast<double>(armGetSystemTick()) / static_cast<double>(armGetSystemTickFreq());
     }
 
+    void finish_saving() { m_writer.wait(); }
+
     bool load_settings(const std::string &title_id, vfe::SettingsScope &out) override {
         m_writer.wait(); // a save still going to the card
         const bool game = !title_id.empty();
@@ -3915,8 +3949,8 @@ public:
         if (!game) {
             add_vita_theme_choices(out.pages);
             add_music_choices(out.pages);
+            add_wallpaper_files(out.pages, m_emuenv.cfg.switch_home_wallpaper);
         }
-        add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
                 if (!setting.subpage.empty())
@@ -3962,7 +3996,8 @@ public:
                 if (setting.status || setting.choices.empty())
                     continue;
                 const std::string &value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].value;
-                if (!set_current_value(values, setting.key, value) && !game)
+                // (one that stays is not written: HOME Menu shortcuts, never set, go on following how Vista was started)
+                if (!set_current_value(values, setting.key, value) && !game && value != global_value(m_emuenv.cfg, setting.key))
                     set_global_value(m_emuenv.cfg, setting.key, value);
             }
         // Written on the writer's thread: the screen goes on at once.
@@ -4261,7 +4296,7 @@ private:
     // Installed Vita themes: their home screen pictures as wallpapers (a theme
     // with several pages: its name, then "2", "3"...), their music as music.
     void add_vita_theme_choices(std::vector<vfe::SettingsPage> &pages) {
-        const std::vector<VitaThemeFiles> themes = installed_vita_themes(m_emuenv.vita_fs_path);
+        const std::vector<VitaThemeFiles> &themes = vita_themes();
         m_vita_theme_value.clear();
         if (themes.empty()) {
             // No Vita theme to choose: no row for them (the Store's Themes stay).
@@ -4332,7 +4367,7 @@ private:
     }
 
     // Pictures in the wallpapers folder join the built-in wallpapers.
-    static void add_wallpaper_files(std::vector<vfe::SettingsPage> &pages) {
+    static void add_wallpaper_files(std::vector<vfe::SettingsPage> &pages, const std::string &chosen) {
         std::vector<fs::path> files;
         std::error_code error;
         for (fs::directory_iterator it(VITA3K_SWITCH_SD_DIR "wallpapers", error), end; !error && it != end; it.increment(error)) {
@@ -4350,6 +4385,10 @@ private:
         // picture on the Switch can become the wallpaper.
         for (const auto &[label, path] : album_screenshots(40))
             choices.push_back({ label, path });
+        // The one that is chosen, when it is an older screenshot: missing here, it would be given up for the first choice.
+        if (chosen.starts_with("sdmc:/Nintendo/") && fs::is_regular_file(chosen, error)
+            && std::none_of(choices.begin(), choices.end(), [&](const vfe::SettingChoice &choice) { return choice.value == chosen; }))
+            choices.push_back({ fs::path(chosen).stem().string(), chosen });
         for (vfe::SettingsPage &page : pages)
             for (vfe::Setting &setting : page.settings)
                 if (setting.key == "switch-home-wallpaper")
@@ -4417,6 +4456,7 @@ private:
     bool m_theme_job = false; // ...or a theme's
     bool m_patch_job = false; // ...or a patch's
     bool m_theme_delete = false; // the Library worker is deleting a Vita theme
+    std::optional<std::vector<VitaThemeFiles>> m_vita_themes;
     std::string m_vita_theme_value; // the Vita theme row's current choice (add_vita_theme_choices)
     PadState m_pad{};
     // trace_lifecycle's state: the last frame's tick, focus and dock mode.
@@ -4852,7 +4892,12 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
             frame.set_vsync(true);
             SwitchHomeHost host(frame, emuenv, std::move(app_paths), app_versions);
             SWITCH32_BOOT_NOTE("home: %d games", static_cast<int>(apps.size()));
+            // Closed from the HOME menu, a program ends where it is. With the lock, appletMainLoop() says so first and
+            // what was changed in Settings is saved.
+            appletLockExit();
             const vfe::Result result = vfe::run(host, apps, options);
+            host.finish_saving();
+            appletUnlockExit();
             switch (result.action) {
             case vfe::Action::launch:
                 title_id = result.title_id;

@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <dirent.h>
 #include <sys/stat.h>
 
 namespace vfe {
@@ -271,6 +272,28 @@ Image make_wallpaper(const std::string &name, int width, int height) {
     return image;
 }
 
+namespace {
+
+// A picture as the wallpaper needs it: cut to the screen's shape (a little off, as a Vita
+// theme's are, it is only stretched) and no larger than the screen.
+Image screen_shaped(Image source) {
+    constexpr float SCREEN = SCREEN_W / SCREEN_H, NEAR = 1.06f;
+    const float shape = static_cast<float>(source.width) / static_cast<float>(source.height);
+    Image cut;
+    cut.width = shape > SCREEN * NEAR ? std::max(1, static_cast<int>(source.height * SCREEN)) : source.width;
+    cut.height = shape < SCREEN / NEAR ? std::max(1, static_cast<int>(source.width / SCREEN)) : source.height;
+    if (cut.width != source.width || cut.height != source.height) {
+        const size_t x0 = static_cast<size_t>(source.width - cut.width) / 2, y0 = static_cast<size_t>(source.height - cut.height) / 2;
+        cut.rgba.resize(static_cast<size_t>(cut.width) * cut.height * 4);
+        for (size_t y = 0; y < static_cast<size_t>(cut.height); y++)
+            std::memcpy(&cut.rgba[y * cut.width * 4], &source.rgba[((y + y0) * source.width + x0) * 4], static_cast<size_t>(cut.width) * 4);
+        source = std::move(cut);
+    }
+    return fitted(std::move(source), static_cast<int>(SCREEN_W));
+}
+
+} // namespace
+
 Image theme_wallpaper(const Theme &theme) {
     if (theme.wallpaper == "game")
         return {};
@@ -279,7 +302,7 @@ Image theme_wallpaper(const Theme &theme) {
         if (image) {
             for (size_t i = 3; i < image.rgba.size(); i += 4)
                 image.rgba[i] = 255;
-            return image;
+            return screen_shaped(std::move(image));
         }
     }
     return make_wallpaper(is_builtin_wallpaper(theme.wallpaper) ? theme.wallpaper : "aero", 800, 450);
@@ -303,8 +326,28 @@ std::string wallpaper_cache_path(const Theme &theme, const std::string &dir) {
     for (const char c : theme.wallpaper + "|" + std::to_string(st.st_size) + "|" + std::to_string(st.st_mtime))
         h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
     char name[64];
-    std::snprintf(name, sizeof(name), "/wallpaper-file-%08x.bin", h);
+    std::snprintf(name, sizeof(name), "/wallpaper-picture-%08x.bin", h);
     return dir + name;
+}
+
+// Every picture looked at in Settings is kept: the oldest go once there are more than a
+// Vita theme's ten and a few. (wallpaper-file-: of older versions, at their full size.)
+void tidy_wallpapers(const std::string &dir) {
+    std::vector<std::pair<time_t, std::string>> kept;
+    if (DIR *folder = opendir(dir.c_str())) {
+        while (const dirent *entry = readdir(folder)) {
+            const std::string name = entry->d_name, path = dir + "/" + name;
+            struct stat st{};
+            if (name.starts_with("wallpaper-file-"))
+                kept.push_back({ 0, path });
+            else if (name.starts_with("wallpaper-picture-") && stat(path.c_str(), &st) == 0)
+                kept.push_back({ st.st_mtime, path });
+        }
+        closedir(folder);
+    }
+    std::sort(kept.begin(), kept.end());
+    for (size_t i = 0; i < kept.size() && (kept[i].first == 0 || kept.size() - i > 14); i++)
+        std::remove(kept[i].second.c_str());
 }
 
 bool read_image(FILE *f, Image &image) {
@@ -368,6 +411,8 @@ void make_theme_wallpaper(const Theme &theme, const std::string &cache_dir, Imag
             std::remove(path.c_str());
         if (!ok || std::rename(temporary.c_str(), path.c_str()) != 0)
             std::remove(temporary.c_str());
+        if (!is_builtin_wallpaper(theme.wallpaper))
+            tidy_wallpapers(cache_dir);
     }
 }
 

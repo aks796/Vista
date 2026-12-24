@@ -372,22 +372,30 @@ ExitCode serialize_config(Config &cfg, const fs::path &output_path) {
     emitter << out_node;
     emitter << YAML::EndDoc;
 
-    std::ofstream fo(output);
-    if (!fo) {
-        return InvalidApplicationPath;
-    }
-
+    // Written beside the old one, which stays when this is cut short or the drive is full.
+    const fs::path fresh = fs_utils::path_concat(output, ".new");
+    std::error_code error;
+    std::ofstream fo(fresh);
     fo << emitter.c_str();
     fo.close();
-
-    return Success;
+    if (fo.fail()) {
+        fs::remove(fresh, error);
+        return InvalidApplicationPath;
+    }
+    fs::remove(output, error); // (a rename does not replace a file on the Switch)
+    fs::rename(fresh, output, error);
+    return error ? InvalidApplicationPath : Success;
 }
 
 ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths, bool portable) {
     // Always generate the default configuration file
     Config command_line{};
     // Load config path configuration by default; otherwise, move the default to the config path
-    if (fs::exists(check_path(root_paths.get_config_path()))) {
+    const fs::path config_file = check_path(root_paths.get_config_path());
+    std::error_code error;
+    if (!fs::exists(config_file, error)) // a save cut short between its last two steps
+        fs::rename(fs_utils::path_concat(config_file, ".new"), config_file, error);
+    if (fs::exists(config_file)) {
         parse(cfg, root_paths.get_config_path(), root_paths.get_vita_fs_path());
     } else {
         serialize_config(command_line, check_path(root_paths.get_config_path()));

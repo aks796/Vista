@@ -148,7 +148,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     framegen_page.subpage = true;
     pages.push_back(std::move(framegen_page));
     pages.push_back({ "Audio", {
-        option("audio-volume", "Volume", steps(0, 100, 10, "%")),
+        option("audio-volume", "Volume", steps(0, 100, 5, "%")), // (as the quick menu)
         option("ngs-enable", "NGS audio", ON_OFF),
         option("ngs-hw-mixer", "Hardware NGS mixing", ON_OFF),
     } });
