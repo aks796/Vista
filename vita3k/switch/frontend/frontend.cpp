@@ -686,6 +686,7 @@ private:
         int scan_focus = 0;
         float scan_scroll = 0.f;
         std::string current_path;
+        std::string came_from;
         std::string pending_smb_id;
         ExplorerState state;
         bool state_loaded = false;
@@ -4240,6 +4241,8 @@ void Frontend::act(int action) {
         } else {
             show_dialog(err.empty() ? std::string(m_lang("Could not safely eject the USB drive.")) : err);
         }
+        if (m_explorer.listing.busy) // ejecting stopped it
+            m_host.explorer_browse(m_explorer.current_path);
         break;
     }
     default:

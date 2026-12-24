@@ -183,6 +183,8 @@ void Frontend::close_explorer() {
 }
 
 void Frontend::explorer_navigate(std::string path) {
+    // Up from a folder: it is the focused one when its parent has been read.
+    m_explorer.came_from = path == explorer_parent_path(m_explorer.current_path) ? m_explorer.current_path : std::string();
     m_explorer.current_path = std::move(path);
     m_explorer.list_focus = 0;
     m_explorer.list_scroll = 0.f;
@@ -333,6 +335,13 @@ void Frontend::update_explorer(float dt) {
     if (m_host.explorer_take_listing(fresh) && fresh.path == m_explorer.current_path) {
         m_explorer.listing = std::move(fresh);
         const int max_idx = std::max(0, explorer_list_count() - 1);
+        if (!m_explorer.came_from.empty()) {
+            const auto &entries = m_explorer.listing.entries;
+            const auto left = std::find_if(entries.begin(), entries.end(), [&](const ExplorerEntry &e) { return e.path == m_explorer.came_from; });
+            if (left != entries.end())
+                m_explorer.list_focus = static_cast<int>(left - entries.begin()) + (explorer_at_root(m_explorer.current_path) ? 0 : 1);
+            m_explorer.came_from.clear();
+        }
         m_explorer.list_focus = std::clamp(m_explorer.list_focus, 0, max_idx);
     }
 
@@ -744,7 +753,7 @@ void Frontend::draw_explorer() {
             d.share.empty() ? std::string("Required") : d.share,
             d.path.empty() ? std::string("Optional") : d.path,
             d.user.empty() ? std::string("Guest (blank)") : d.user,
-            d.password.empty() ? std::string("None") : secret_label(d.password),
+            d.password.empty() ? std::string("None") : std::string("\u2022\u2022\u2022\u2022\u2022\u2022"),
             d.domain.empty() ? std::string("Optional") : d.domain,
             {}
         };

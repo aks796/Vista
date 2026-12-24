@@ -2979,6 +2979,39 @@ private:
         return {};
     }
 
+    // Which of a listing's folders are dumped games: a few requests for each, slow on a share. False: none, or not wanted any more.
+    bool find_dumps(vfe::ExplorerListing &listing, uint64_t gen) {
+        bool found = false;
+        for (vfe::ExplorerEntry &e : listing.entries) {
+            if (m_stop || m_browse_gen.load(std::memory_order_acquire) != gen)
+                return false;
+            const fs::path dump = e.directory ? quick_dump_content(e.path, to_lower(e.name), m_browse_gen, gen, m_stop) : fs::path();
+            if (dump.empty())
+                continue;
+            found = true;
+            e.game_dump = true;
+            e.installable = true;
+            e.kind = "GAME";
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            if (fs_utils::read_data(dump / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_sys_lang)) {
+                e.detail = info.app_title_id;
+                if (!info.app_title.empty()) {
+                    std::string t = info.app_title;
+                    std::replace(t.begin(), t.end(), '\n', ' ');
+                    if (!e.detail.empty())
+                        e.detail += " \u00B7 ";
+                    e.detail += t;
+                }
+            }
+            std::error_code ec;
+            if (fs::exists(dump / "sce_pfs", ec) && !fs::is_regular_file(dump / "sce_sys/package/work.bin", ec))
+                e.detail += e.detail.empty() ? "No work.bin" : " \u00B7 No work.bin";
+        }
+        listing.has_installables |= found;
+        return found;
+    }
+
     vfe::ExplorerListing scan_directory(const std::string &path, uint64_t gen) {
         vfe::ExplorerListing out;
         out.path = path;
@@ -3026,27 +3059,6 @@ private:
                 while (norm_entry.size() > 1 && norm_entry.back() == '/' && norm_entry[norm_entry.size() - 2] != ':')
                     norm_entry.pop_back();
                 e.scanned = switch_is_install_folder(e.path) || custom_scan_set.contains(norm_entry);
-                const fs::path dump = quick_dump_content(p, low, m_browse_gen, gen, m_stop);
-                if (!dump.empty()) {
-                    e.game_dump = true;
-                    e.installable = true;
-                    e.kind = "GAME";
-                    vfs::FileBuffer param;
-                    sfo::SfoAppInfo info;
-                    if (fs_utils::read_data(dump / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_sys_lang)) {
-                        e.detail = info.app_title_id;
-                        if (!info.app_title.empty()) {
-                            std::string t = info.app_title;
-                            std::replace(t.begin(), t.end(), '\n', ' ');
-                            if (!e.detail.empty())
-                                e.detail += " \u00B7 ";
-                            e.detail += t;
-                        }
-                    }
-                    std::error_code w_ec;
-                    if (fs::exists(dump / "sce_pfs", w_ec) && !fs::is_regular_file(dump / "sce_sys/package/work.bin", w_ec))
-                        e.detail += e.detail.empty() ? "No work.bin" : " \u00B7 No work.bin";
-                }
                 dirs.push_back(std::move(e));
             } else if (it->is_regular_file(kind_ec) && !kind_ec) {
                 const std::string ext = to_lower(p.extension().string());
@@ -3106,7 +3118,7 @@ private:
                 if (f.kind == "PKG")
                     f.detail = "work.bin / .rif found in folder";
         }
-        out.has_installables = !files.empty() || std::any_of(dirs.begin(), dirs.end(), [](const vfe::ExplorerEntry &d) { return d.game_dump; });
+        out.has_installables = !files.empty();
 
         const auto cmp = [](const vfe::ExplorerEntry &a, const vfe::ExplorerEntry &b) {
             return to_lower(a.name) < to_lower(b.name);
@@ -3134,14 +3146,17 @@ private:
                 gen = m_browse_gen.load(std::memory_order_acquire);
                 m_browse_pending = false;
             }
-            vfe::ExplorerListing result = scan_directory(req, gen);
-            {
+            const auto show = [&](const vfe::ExplorerListing &listing) {
                 std::lock_guard lock(m_browse_mutex);
                 if (!m_browse_pending && m_browse_gen.load(std::memory_order_acquire) == gen) {
-                    m_listing = std::move(result);
+                    m_listing = listing;
                     m_listing_ready = true;
                 }
-            }
+            };
+            vfe::ExplorerListing result = scan_directory(req, gen);
+            show(result);
+            if (find_dumps(result, gen))
+                show(result);
         }
     }
 
@@ -3158,7 +3173,8 @@ private:
 
         for (auto it = m_smb_retries.begin(); it != m_smb_retries.end();) {
             auto &[id, retry] = *it;
-            if (clock::now() < retry.next) {
+            const bool failed = switch_storage::smb_state(id) == switch_storage::SmbState::Failed;
+            if (failed && clock::now() < retry.next) {
                 ++it;
                 continue;
             }
@@ -3166,7 +3182,7 @@ private:
             const switch_storage::Config cfg = switch_storage::get_config();
             const auto share = std::find_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
                 [&id = id](const switch_storage::SmbShare &s) { return s.id == id; });
-            if (share == cfg.smb_shares.end() || switch_storage::smb_state(id) != switch_storage::SmbState::Failed) {
+            if (share == cfg.smb_shares.end() || !failed) {
                 it = m_smb_retries.erase(it);
                 continue;
             }
@@ -3183,11 +3199,13 @@ private:
                 m_rescan_needed.store(true, std::memory_order_release);
             m_gen.fetch_add(1, std::memory_order_release);
             static constexpr int DELAYS[] = { 5, 10, 20, 40, 60 };
-            if (ok || retry.tries >= static_cast<int>(std::size(DELAYS))) {
+            if (ok) {
                 it = m_smb_retries.erase(it);
                 continue;
             }
-            retry.next = clock::now() + std::chrono::seconds(DELAYS[retry.tries++]);
+            // (given up, until its state changes)
+            retry.next = retry.tries < static_cast<int>(std::size(DELAYS)) ? clock::now() + std::chrono::seconds(DELAYS[retry.tries++])
+                                                                          : clock::time_point::max();
             ++it;
         }
     }
@@ -3210,6 +3228,11 @@ private:
                     any_mounted = true;
                 } else {
                     LOG_WARN("Storage: auto-mount SMB '{}' failed: {}", switch_storage::smb_display_name(s), err);
+                    // The Wi-Fi or the server may not be up yet. A login that was refused is not tried
+                    // again: that can lock the account.
+                    const bool refused = err.find("STATUS_LOGON") != std::string::npos || err.find("STATUS_ACC") != std::string::npos;
+                    if (!refused && !m_smb_cancel)
+                        m_smb_retries.try_emplace(s.id, SmbRetry{ 0, std::chrono::steady_clock::now() + std::chrono::seconds(5) });
                 }
                 m_gen.fetch_add(1, std::memory_order_release);
             }
@@ -3266,7 +3289,7 @@ private:
                 }
 
                 std::string err;
-                const bool ok = switch_storage::mount_smb(share, &err, &m_smb_cancel);
+                bool ok = switch_storage::mount_smb(share, &err, &m_smb_cancel);
                 if (ok) {
                     cfg = switch_storage::get_config(); // a scan folder may have changed while it connected
                     auto it = std::find_if(cfg.smb_shares.begin(), cfg.smb_shares.end(),
@@ -3275,7 +3298,9 @@ private:
                         *it = share;
                     else
                         cfg.smb_shares.push_back(share);
-                    switch_storage::save_config(cfg);
+                    ok = switch_storage::save_config(cfg);
+                    if (!ok)
+                        err = "It could not be written to the SD card.";
                     m_rescan_needed.store(true, std::memory_order_release);
                 }
                 m_gen.fetch_add(1, std::memory_order_release);
