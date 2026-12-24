@@ -10,7 +10,7 @@
 # Inputs (override with the environment):
 #   DEPS32   ../deps32 (toolchain file, OpenSSL, FFmpeg, crt0)
 #   MESA32   mesa-switch32's install prefix
-#   LIBNX32  libnx32's install prefix
+#   LIBNX32  libnx32's install prefix, with deko3d (mesa-nx's deko3d branch, make SWITCH32=1 install)
 # Output: build32/vita3k/vita3k (ELF) and build32/vita3k32.nso.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -42,5 +42,8 @@ exec docker run --rm $tty --platform linux/amd64 \
   -v "$LIBNX32/include/switch.h:$NX/include/switch.h:ro" \
   -v "$LIBNX32/lib/libnx.a:$NX/lib/libnx.a:ro" \
   -v "$LIBNX32/lib/libnxd.a:$NX/lib/libnxd.a:ro" \
+  -v "$LIBNX32/include/deko3d.h:$NX/include/deko3d.h:ro" \
+  -v "$LIBNX32/include/deko3d.hpp:$NX/include/deko3d.hpp:ro" \
+  -v "$LIBNX32/lib/libdeko3d.a:$NX/lib/libdeko3d.a:ro" \
   -v "$LIBNX32/switch32.ld:$NX/switch32.ld:ro" \
   -w /work ghcr.io/vita2hos/devcontainer/vita2hos:latest bash -lc "$cmd"

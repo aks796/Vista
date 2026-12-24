@@ -6,21 +6,31 @@
 #   DEPS32=<deps32> ./build32-msys2.sh [ninja arguments]
 #
 # Needs devkitPro (DEVKITPRO, default /opt/devkitpro) with devkitARM, devkitA64,
-# libnx and switch-tools, the 32-bit SDK unpacked over it (mesa-nx's
-# build-switch32.sh: Mesa, deko3d, libnx32), and MSYS2's cmake, ninja, bison, flex
-# and a python with Mako. DEPS32 is the folder with the 32-bit FFmpeg and OpenSSL
-# (deps32 in mesa-nx32's release zip), default ../deps32.
+# libnx and switch-tools, and MSYS2's cmake, ninja, bison, flex and a python with
+# Mako. The newest 32-bit SDK in ../mesa-nx/dist (Mesa, deko3d, libnx32) is
+# unpacked over devkitPro when it is not there yet. DEPS32 is the folder with the
+# 32-bit FFmpeg and OpenSSL (deps32 in mesa-nx32's release zip), default ../deps32
+# or build32/sdk/deps32.
 # Output: build32/vita3k32.nsp and switch32/launcher/vista.nro.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITARM="$DEVKITPRO/devkitARM" DEVKITA64="$DEVKITPRO/devkitA64"
-deps="$(cd "${DEPS32:-$root/../deps32}" && pwd)"
 build="${BUILD32:-$root/build32}"
+deps="${DEPS32:-$root/../deps32}"
+[[ -d "$deps" ]] || deps="$root/build32/sdk/deps32"
+deps="$(cd "$deps" && pwd)"
 
-if [[ ! -f "$DEVKITPRO/cmake/Switch32.cmake" ]]; then
-    echo "No 32-bit SDK in $DEVKITPRO: unpack mesa-nx's mesa-*-switch32-horizon-sdk.zip there." >&2
+sdk="$(printf '%s\n' "$root"/../mesa-nx/dist/mesa-*-switch32-horizon-sdk.zip | sort -V | tail -n 1)"
+if [[ -f "$sdk" ]]; then
+    sha256="$(sha256sum < "$sdk")"
+    if [[ "$(cat "$DEVKITPRO/libnx32/.sha256" 2>/dev/null)" != "$sha256" ]]; then
+        bsdtar -xmf "$sdk" -C "$DEVKITPRO" --strip-components 2
+        echo "$sha256" > "$DEVKITPRO/libnx32/.sha256"
+    fi
+elif [[ ! -f "$DEVKITPRO/cmake/Switch32.cmake" ]]; then
+    echo "No 32-bit SDK in $DEVKITPRO, and no $sdk." >&2
     exit 2
 fi
 
@@ -31,8 +41,9 @@ export TMPDIR="$build/tmp"
 TEMP="$(cygpath -m "$TMPDIR")"
 export TEMP TMP="$TEMP"
 
-if [[ ! -f "$build/build.ninja" ]]; then
-    cmake -S "$root" -B "$build" -G Ninja \
+# A folder that was configured with another toolchain starts over.
+if [[ ! -f "$build/build.ninja" ]] || ! grep -q "^CMAKE_C_COMPILER:.*=$DEVKITARM/bin/" "$build/CMakeCache.txt"; then
+    cmake --fresh -S "$root" -B "$build" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$root/switch32/cmake/Switch32.cmake" \
         -DCMAKE_BUILD_TYPE=Release \
         -DSWITCH32_DEPS="$deps" \
