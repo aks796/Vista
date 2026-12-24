@@ -86,8 +86,11 @@ private:
     Status m_status;
 };
 
-// Downloads and installs a release over this Vista; the home screen then
-// restarts into it.
+// Puts a vista.nro that Updater has downloaded in place of this one. At the start of Vista, before its RomFS is mounted: the SD card
+// does not rename a file that is open. True: done, and what runs is the old one.
+bool put_downloaded_in_place();
+
+// Downloads a release and checks it. It takes this Vista's place at the next start.
 class Updater {
 public:
     ~Updater();

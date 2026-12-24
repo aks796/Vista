@@ -602,7 +602,8 @@ static uint64_t own_program_id(void) {
 static int s_takeover;
 
 int switch32_takeover_active(void) {
-    return s_takeover;
+    // (a native NRO has no override to leave: it runs over a game in any title that isn't a forwarder's)
+    return s_takeover || (!envIsNso() && !exefs_is_forwarder_tid(own_program_id()));
 }
 
 // Gives the game back: its override (this core) and the note of it go.

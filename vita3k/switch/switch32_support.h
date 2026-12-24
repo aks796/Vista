@@ -56,7 +56,7 @@ int switch32_update_from_nro(void);
 // a restart starts the game; 0: run Vista.
 int switch32_takeover_start(void);
 
-// 1: this Vista runs over a game (switch32_takeover_start).
+// 1: this Vista runs over a game.
 int switch32_takeover_active(void);
 
 // Restarts this program into Vista again. Every restart of Vista's own goes

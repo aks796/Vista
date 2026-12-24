@@ -524,6 +524,18 @@ private:
 static bool g_shortcut_mode = false;
 
 #ifdef VITA3K_SWITCH32
+// Software Update has a new Vista ready, and this one could not restart itself.
+static bool g_start_through_loader = false;
+
+// Vista's NRO as the homebrew loader takes it, or empty when there is no loader to start it.
+static std::string vista_nro_for_loader() {
+    char nro[FS_MAX_PATH + 16];
+    if (!envHasNextLoad() || switch32_vista_nro(nro, sizeof(nro)) != 0)
+        return {};
+    const char *path = strncasecmp(nro, "sdmc:", 5) ? nro : nro + 5;
+    return path[0] == '/' ? path : "";
+}
+
 static char g_teardown_title[32];
 static int g_teardown_exit_code;
 static std::atomic<bool> g_teardown_exiting{ false };
@@ -723,21 +735,24 @@ static std::optional<AppLaunchRequest> take_load_exec_request(const std::string 
 }
 #endif
 
-// Resolve which title to boot: explicit "-r <TITLEID>" argument first, else an
-// optional "sdmc:/vita3k/autoboot.txt" containing a title id.
+// Resolve which title to boot: a HOME menu shortcut's, an explicit "-r <TITLEID>" argument's, else the one in the
+// optional "sdmc:/switch/vista/autoboot.txt".
 std::string resolve_title_id(int argc, char *argv[]) {
-    for (int i = 0; i + 1 < argc; i++) {
-        if (std::string(argv[i]) == "-r")
-            return argv[i + 1];
-    }
-
 #ifdef VITA3K_SWITCH32
+    // (first: a shortcut passes "-r" as well, and its game ends at the HOME menu)
     char shortcut[32] = {};
     if (switch32_shortcut_title(shortcut, sizeof(shortcut)) == 0) {
         g_shortcut_mode = true;
         SWITCH32_BOOT_NOTE("HOME menu shortcut for %s", shortcut);
         return shortcut;
     }
+#endif
+    for (int i = 0; i + 1 < argc; i++) {
+        if (std::string(argv[i]) == "-r")
+            return argv[i + 1];
+    }
+
+#ifdef VITA3K_SWITCH32
     if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "r")) {
         char title[32] = {};
         const bool read = std::fscanf(f, "%31s", title) == 1;
@@ -1869,12 +1884,10 @@ private:
         }
     }
 
-    // The folder was sdmc:/switch/vita3k32 and is sdmc:/switch/vista (vista_move.h):
-    // HOME menu shortcuts made before read their files from the old one, so after
-    // the move of their files (and only then: an update never needs it, as a
-    // shortcut takes a new core on its own first start) each is made again, with
-    // the icon it was given. The flag lists those already made, so a move
-    // interrupted by a game's start goes on where it stopped.
+    // HOME menu shortcuts are made again, each with the icon it was given, after the move from
+    // sdmc:/switch/vita3k32 to sdmc:/switch/vista (vista_move.h: older ones read their files from there), and
+    // when they still start the core of RC13 or older. The flag lists those already made, so that this goes on
+    // where a game's start interrupted it.
     void remake_shortcuts() {
         const fs::path flag = VITA3K_SWITCH_SD_DIR ".remake_shortcuts";
         std::error_code error;
@@ -1882,8 +1895,18 @@ private:
         if (const int gone = switch_shortcut_forget_removed(); gone != 0)
             LOG_INFO("Shortcuts: {}", gone < 0 ? std::string("the HOME menu's list could not be read") : fmt::format("{} deleted from the HOME menu, their files removed", gone));
         fs::remove(VITA3K_SWITCH_SD_DIR ".shortcuts_repaired_r49", error); // r49-r50's one-time pass, gone
-        if (!fs::exists(flag, error))
-            return;
+        if (switch_shortcut_has_old_core({}) && shortcuts_enabled(m_emuenv.cfg)) {
+            std::ifstream in((m_emuenv.static_assets_path / "icon.jpg").string(), std::ios::binary);
+            const std::vector<uint8_t> icon{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+            std::string icon_error;
+            const bool ok = !icon.empty() && switch_vista_icon_create(icon, icon_error);
+            LOG_INFO("Shortcuts: Vista's icon made again for this version: {}", ok ? std::string("done") : icon_error);
+        }
+        if (!fs::exists(flag, error)) {
+            if (std::none_of(m_app_paths.begin(), m_app_paths.end(), [](const auto &app) { return switch_shortcut_has_old_core(app.first); }))
+                return;
+            std::ofstream{ flag };
+        }
         std::set<std::string> done;
         {
             std::ifstream in(flag);
@@ -1907,14 +1930,14 @@ private:
             std::string shortcut_error;
             const bool ok = switch_shortcut_create(title_id, game_name(app, title_id),
                 chosen.empty() ? (app / "sce_sys/icon0.png").string() : chosen, shortcut_error);
-            LOG_INFO("Shortcuts: {} made again for the new folder: {}", title_id, ok ? std::string("done") : shortcut_error);
+            LOG_INFO("Shortcuts: {} made again: {}", title_id, ok ? std::string("done") : shortcut_error);
             (ok ? made : failed)++;
             std::ofstream(flag, std::ios::app) << title_id << '\n';
         }
         // With no games found (a Vita drive still in the old folder), it waits for a scan that finds them.
         if (!m_app_paths.empty())
             fs::remove(flag, error);
-        LOG_INFO("Shortcuts: after the folder's move, {} made again, {} could not be", made, failed);
+        LOG_INFO("Shortcuts: {} made again, {} could not be", made, failed);
     }
 
     void run_scan() {
@@ -3270,9 +3293,10 @@ public:
         std::map<std::string, std::string> app_dirs;
         for (const auto &[title_id, path] : m_app_paths)
             app_dirs[title_id] = (emuenv.vita_fs_path / "ux0/app" / path).string();
-        m_store = std::make_unique<StoreWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/", VITA3K_SWITCH_SD_DIR "store/",
+        const std::string store = (emuenv.static_assets_path / "data/store/").string();
+        m_store = std::make_unique<StoreWorker>(store, VITA3K_SWITCH_SD_DIR "store/",
             VITA3K_SWITCH_SD_DIR "install/", emuenv.vita_fs_path.string(), std::move(app_dirs));
-        m_themes = std::make_unique<ThemeWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/themes.txt", VITA3K_SWITCH_SD_DIR "cache/themes/",
+        m_themes = std::make_unique<ThemeWorker>(store + "themes.txt", VITA3K_SWITCH_SD_DIR "cache/themes/",
             VITA3K_SWITCH_SD_DIR "install/");
         std::map<std::string, PatchWorker::Game> patch_games;
         for (const auto &[title_id, path] : m_app_paths) {
@@ -4905,13 +4929,14 @@ std::string select_title_from_menu() {
         switch_storage::shutdown();
         return {};
     case HomeOutcome::restart:
-        // Software Update installed a new Vista: it starts now.
+        // Software Update downloaded a new Vista: the next start puts it in place.
         switch_storage::shutdown();
         SWITCH32_BOOT_NOTE("home: restarting into the new Vista");
         if (auto logger = spdlog::default_logger())
             logger->flush();
         vista_restart_program();
-        return select_title_from_menu();
+        g_start_through_loader = true;
+        return {};
     case HomeOutcome::unavailable:
         switch_storage::shutdown();
         break;
@@ -7119,10 +7144,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             UiAudioOut out;
             std::thread prepare;
             u64 stop_at = 0; // system tick; 0: playing on
-            MenuSounds() {
+            explicit MenuSounds(const fs::path &assets) {
                 // The home screen keeps the made sounds here.
                 mixer.set_cache_file(VITA3K_SWITCH_SD_DIR "cache/home/sounds.bin");
-                mixer.set_bundle_file(VITA3K_SWITCH_SD_DIR "assets/data/home/sounds.bin");
+                mixer.set_bundle_file((assets / "data/home/sounds.bin").string());
                 prepare = std::thread([this] { mixer.prepare(); });
             }
             ~MenuSounds() {
@@ -7130,7 +7155,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     prepare.join();
                 out.stop();
             }
-        } menu_sounds;
+        } menu_sounds(emuenv->static_assets_path);
         // The menu itself too: making it at its first opening froze the game for a moment.
         struct MenuMaker {
             std::shared_ptr<overlay::pause_overlay> menu;
@@ -8313,8 +8338,17 @@ int main(int argc, char *argv[]) {
 #ifdef VITA3K_SWITCH32
     // Native 32-bit vista.nro bundles static assets + icon.jpg in its own RomFS;
     // legacy ExeFS launches keep assets on SD instead.
-    if (!envIsNso())
+    if (!envIsNso()) {
+        if (switch_update::put_downloaded_in_place()) {
+            vista_restart_program();
+            // It can't restart itself without an icon of its own: the loader starts the new one.
+            if (std::string nro = vista_nro_for_loader(); !nro.empty()) {
+                envSetNextLoad(nro.c_str(), nro.c_str());
+                return 0;
+            }
+        }
         romfsInit();
+    }
     {
         const AppletType atype = appletGetAppletType();
         if (atype != AppletType_Application && atype != AppletType_SystemApplication) {
@@ -8569,24 +8603,20 @@ int main(int argc, char *argv[]) {
         if (auto logger = spdlog::default_logger())
             logger->flush();
         const Result restart_rc = vista_restart_program();
-        // When launched as a native 32-bit NRO via Title Override or Sphaira's one-shot
-        // exefs override, process restart is unavailable; chainload vista.nro back into
-        // the home menu through hbl32 after clean session teardown below.
-        if (R_FAILED(restart_rc) && return_path.empty() && envHasNextLoad()) {
-            char nro[FS_MAX_PATH + 16];
-            if (switch32_vista_nro(nro, sizeof(nro)) == 0) {
-                const char *sd_path = nro;
-                if (!strncasecmp(sd_path, "sdmc:", 5))
-                    sd_path += 5;
-                if (sd_path[0] == '/') {
-                    return_path = sd_path;
-                    run_result.action = SwitchFrontendAction::ReturnToLauncher;
-                }
-            }
-        }
+        // Over a game or from Sphaira's one-shot override it can't: the loader starts vista.nro
+        // again after the teardown below.
+        g_start_through_loader = R_FAILED(restart_rc) && return_path.empty();
         }
 #endif
     }
+#ifdef VITA3K_SWITCH32
+    if (g_start_through_loader) {
+        if (std::string nro = vista_nro_for_loader(); !nro.empty()) {
+            return_path = std::move(nro);
+            run_result.action = SwitchFrontendAction::ReturnToLauncher;
+        }
+    }
+#endif
 
     // From here the process is handed back to hbloader. An exception escaping
     // this path reaches std::terminate and takes the console down instead of

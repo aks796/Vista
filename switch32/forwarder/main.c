@@ -870,8 +870,11 @@ void NX_NORETURN loadNro(void) {
             diagAbortWithResult(rc);
         }
 
+        // Its program only: the RomFS behind it, a third of the file, is opened by the program itself.
         u64 bytes_read = 0;
-        rc = fsFileRead(&f, 0, start, g_heapSize, FsReadOption_None, &bytes_read);
+        rc = fsFileRead(&f, 0, start, sizeof(*start) + sizeof(*header), FsReadOption_None, &bytes_read);
+        if (R_SUCCEEDED(rc) && bytes_read == sizeof(*start) + sizeof(*header) && header->magic == NROHEADER_MAGIC && header->size <= g_heapSize)
+            rc = fsFileRead(&f, 0, start, header->size, FsReadOption_None, &bytes_read);
         fsFileClose(&f);
         fsFsClose(&fs);
         if (R_FAILED(rc))

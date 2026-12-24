@@ -1255,6 +1255,20 @@ bool rollbackContentMeta(NcmStorageId storageId, const NcmContentMetaKey &key,
     return R_SUCCEEDED(rc);
 }
 
+std::string old_core_path(u64 tid, const char *file)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX%s", static_cast<unsigned long long>(tid), file);
+    return path;
+}
+
+// Until RC13 the core lay in the title's ExeFS override, which Atmosphere starts instead of the title's own program.
+void remove_old_core(u64 tid)
+{
+    remove(old_core_path(tid, "/exefs.nsp").c_str());
+    rmdir(old_core_path(tid, "").c_str());
+}
+
 Result install_forwarder(const std::string &gameKey, const std::string &name,
                          const std::vector<u8> &nsoData, std::vector<u8> npdmData, NacpStruct nacp,
                          const std::vector<u8> &iconJpeg, ForwarderStage &stage)
@@ -1367,6 +1381,7 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
     if (R_FAILED(rc))
         return rc;
     removeOrphanedContent(storageId,findReplacedContent(metaBackup.contentIds,meta.contentIds));
+    remove_old_core(tid);
     return 0;
 }
 
@@ -1504,10 +1519,7 @@ static void remove_shortcut_files(uint64_t tid)
     char path[96];
     snprintf(path, sizeof(path), "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
     remove(path);
-    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX/exefs.nsp", static_cast<unsigned long long>(tid));
-    remove(path);
-    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX", static_cast<unsigned long long>(tid));
-    rmdir(path);
+    remove_old_core(tid);
 }
 
 // The titles on the HOME menu. False: they could not be read.
@@ -1531,6 +1543,13 @@ static bool list_home_menu(std::vector<uint64_t> &titles)
     }
     nsExit();
     return read_ok;
+}
+
+bool switch_shortcut_has_old_core(const std::string &title_id)
+{
+    struct stat st{};
+    const std::string &key = title_id.empty() ? kVistaKey : title_id;
+    return switch_shortcut_exists(key) && stat(old_core_path(switch_shortcut_tid(key), "/exefs.nsp").c_str(), &st) == 0;
 }
 
 bool switch_vista_icon_exists()

@@ -585,7 +585,7 @@ bool Updater::run(Release release) {
 
     char nro_path[FS_MAX_PATH + 16] = {};
     switch32_vista_nro(nro_path, sizeof(nro_path));
-    const std::string nro = nro_path, fresh = nro + ".new", old = nro + ".old";
+    const std::string nro = nro_path, fresh = nro + ".new";
     LOG_INFO("Software update: downloading Vista {} ({} bytes, signature checked) for {}", release.name, sig.size, nro);
 
     set(0.f, "Downloading");
@@ -600,34 +600,38 @@ bool Updater::run(Release release) {
     if (!downloaded)
         return fail("The download did not finish (" + why + "). Nothing was changed.");
 
-    // The new NRO in the old one's place: from here a start from the Homebrew
-    // Menu or the icon installs it, if this install is cut short.
     set(0.85f, "Installing");
-    std::remove(old.c_str());
+    char reason[512] = {};
+    if (switch32_install_from_nro(fresh.c_str(), nullptr, nullptr, reason, sizeof(reason)) != 0) {
+        std::remove(fresh.c_str());
+        return fail(std::string(reason) + ". Nothing was changed.");
+    }
+    set(1.f, "Restarting");
+    LOG_INFO("Software update: Vista {} is ready; it takes this one's place at the next start", release.name);
+    return true;
+}
+
+bool put_downloaded_in_place() {
+    char path[FS_MAX_PATH + 16] = {};
+    switch32_vista_nro(path, sizeof(path));
+    const std::string nro = path, fresh = nro + ".new", old = nro + ".old";
     std::error_code error;
+    if (!fs::is_regular_file(fresh, error))
+        return false;
+    std::remove(old.c_str());
     const bool had = fs::exists(nro, error);
     if (had && std::rename(nro.c_str(), old.c_str()) != 0) {
-        std::remove(fresh.c_str());
-        return fail(nro + " could not be replaced. Nothing was changed.");
+        switch32_boot_note("update: %s could not be replaced", nro.c_str());
+        return false;
     }
     if (std::rename(fresh.c_str(), nro.c_str()) != 0) {
+        switch32_boot_note("update: %s could not be renamed", fresh.c_str());
         if (had)
             std::rename(old.c_str(), nro.c_str());
-        std::remove(fresh.c_str());
-        return fail(nro + " could not be replaced. Nothing was changed.");
+        return false;
     }
     std::remove(old.c_str());
-
-    char reason[512] = {};
-    const auto step = [](void *user, int done, int total) {
-        auto *self = static_cast<Updater *>(user);
-        self->set(0.85f + 0.15f * static_cast<float>(done) / static_cast<float>(std::max(total, 1)), "Installing");
-    };
-    if (switch32_install_from_nro(nro.c_str(), step, this, reason, sizeof(reason)) != 0)
-        return fail("The new vista.nro is on the SD card, but installing it did not finish (" + std::string(reason)
-            + "). Close Vista and start it again: the update finishes then.");
-    set(1.f, "Restarting");
-    LOG_INFO("Software update: Vista {} installed; restarting into it", release.name);
+    switch32_boot_note("update: the downloaded %s is in place", nro.c_str());
     return true;
 }
 
