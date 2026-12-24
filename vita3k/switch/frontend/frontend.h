@@ -225,9 +225,7 @@ struct StorePort {
     // What it is and what the player brings, from its README: the files it
     // needs, about how big they are, and where they go (ux0:data/...).
     std::string summary, needs, needs_size, data_folder;
-    uint64_t needs_bytes = 0;
     uint64_t downloads = 0; // its releases' downloads on GitHub, added up
-    int stars = 0;
     bool free = false; // the game itself costs nothing (freeware, a shareware demo)
     // What kind of port: android (an Android game's own code on a .so loader),
     // decomp (built from a decompilation or a static recompilation), native
@@ -436,7 +434,7 @@ public:
     virtual BringOver find_vita3k_nx() { return {}; }
     // The console's keyboard; false when nothing was typed (cancelled). The
     // hint shows while the field is empty.
-    virtual bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint = {}) { return false; }
+    virtual bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint = {}, bool any_script = false) { return false; }
     // Small choices the screen remembers (the Library's order).
     virtual std::string preference(const std::string &key) { return {}; }
     // SteamGridDB keys found on the card (setup offers them), each key once.

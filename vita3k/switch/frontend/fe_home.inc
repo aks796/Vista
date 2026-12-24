@@ -154,7 +154,7 @@ int Frontend::make_folder(const std::string &name, int place) {
 // The console's keyboard; false: cancelled, or nothing typed.
 bool Frontend::ask_folder_name(std::string &name) {
     std::string text = name;
-    if (!m_host.edit_text(std::string(m_lang("Folder name")), text, 32))
+    if (!m_host.edit_text(std::string(m_lang("Folder name")), text, 32, {}, true))
         return false;
     std::replace_if(text.begin(), text.end(), [](unsigned char c) { return c < ' '; }, ' ');
     if (text.find_first_not_of(' ') == std::string::npos)
@@ -174,12 +174,9 @@ void Frontend::rename_game(int app) {
     if (app < 0)
         return;
     const AppInfo &game = m_apps[app];
-    // The keyboard is the Latin one: a name it can't type is only its hint.
     std::string name = game.title;
-    if (game.title == game.own_title && std::any_of(name.begin(), name.end(), [](unsigned char c) { return (c >= 0xD0 && c < 0xE0) || c >= 0xE3; }))
-        name.clear();
     const std::string before = name;
-    if (!m_host.edit_text(std::string(m_lang("Rename")), name, 64, game.own_title) || name == before)
+    if (!m_host.edit_text(std::string(m_lang("Rename")), name, 64, game.own_title, true) || name == before)
         return;
     std::replace_if(name.begin(), name.end(), [](unsigned char c) { return c < ' '; }, ' ');
     name.erase(0, std::min(name.find_first_not_of(' '), name.size()));

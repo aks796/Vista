@@ -17,8 +17,8 @@
 
 #pragma once
 
-// The home screen's sounds. They are made here, at start, rather than read
-// from files: soft water drops and glass chimes to go with the bubbles.
+// The home screen's sounds: soft water drops and glass chimes to go with the
+// bubbles, made here (and kept in sounds.bin, as that takes seconds on the console).
 
 #include "fe_music.h"
 #include "fe_stream.h"
@@ -49,8 +49,8 @@ class Mixer {
 public:
     static constexpr int RATE = 48000;
 
-    // Makes the sounds (a fraction of a second): the first render does it, on
-    // the audio thread, so the screen comes up without waiting for them.
+    // Reads the sounds, or makes them: the first render does it, on the audio
+    // thread, so the screen comes up without waiting for them.
     void prepare();
     // Where the made sounds are kept, so the next start reads them instead
     // of making them again (seconds on the console). Before prepare().

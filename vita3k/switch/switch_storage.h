@@ -48,7 +48,6 @@ struct SmbShare {
 
 struct UsbVolume {
     std::string id;          // Stable volume identity across umsN: renumbering
-    std::string physical_id; // Physical USB device identity
     std::string path;        // Devoptab root with trailing slash (e.g. "ums0:/")
     std::string mount_alias; // e.g. "ums0:"
     std::string label;       // Friendly device name (e.g. "SanDisk Ultra")
@@ -92,7 +91,6 @@ void shutdown();
 // Path helpers (safe to call even when storage is not initialized).
 bool is_usb_path(const std::string &path);
 bool is_smb_path(const std::string &path);
-bool is_external_path(const std::string &path);
 // Friendly source tag for Library subtitles (e.g. "USB · SanDisk Ultra",
 // "SMB · PC · VitaGames"), or empty for SD card paths.
 std::string source_badge_for_path(const std::string &path);

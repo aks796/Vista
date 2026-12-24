@@ -64,11 +64,6 @@ time_t file_time(const std::string &path) {
 }
 
 // What the Store installed: repo -> the release, the game and when.
-struct Ledger {
-    std::string tag, title_id;
-    time_t at = 0;
-};
-
 std::map<std::string, std::vector<std::string>> read_lines(const std::string &path) {
     std::map<std::string, std::vector<std::string>> out;
     std::ifstream file(path);
@@ -424,9 +419,7 @@ void StoreWorker::run_scan() {
             port.needs = text(node, "needs");
             port.needs_size = text(node, "needs_size");
             port.data_folder = text(node, "data_folder");
-            port.needs_bytes = node["needs_bytes"] ? node["needs_bytes"].as<uint64_t>(0) : 0;
             port.downloads = node["downloads"] ? node["downloads"].as<uint64_t>(0) : 0;
-            port.stars = node["stars"] ? node["stars"].as<int>(0) : 0;
             port.free = text(node, "free") == "true";
             port.category = text(node, "category");
             port.steam_app = node["steam"] ? node["steam"].as<long>(0) : 0;

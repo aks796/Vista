@@ -127,7 +127,6 @@ public:
     void lit(const Rect &rect, float radius, float alpha);
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align = Align::left,
         bool bold = false, float max_width = 0.f);
-    float time() const { return m_time; }
 
 private:
     Gfx *m_gfx = nullptr;

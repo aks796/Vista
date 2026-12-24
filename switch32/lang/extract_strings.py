@@ -123,6 +123,8 @@ NOT_SHOWN = {
     " \u00b7 No work.bin", "$recycle.bin", "system volume information", "No work.bin",
     "SD Card \u203a switch \u203a vista \u203a install",
     "LoadExec: %s starts %.100s in a fresh start", "LoadExec: %s's next program",
+    "Lossless.dll", "LSFG + MAKO", "MAKO SMAA", "Welcome Park", "{} FPS", "60 FPS", "90 FPS", "120 FPS", "a game's Patches",
+    "pd0/app/NPXS10007/sce_sys/param.sfo", "ux0/license/NPXS10007", "sdmc:/Nintendo/",
 }
 
 

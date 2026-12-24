@@ -94,7 +94,7 @@ inline constexpr Rect LIVEAREA_BACKGROUND_RECT{ 60.f, 44.f, 840.f, 500.f };
 // vita_language (SceSystemParamLang) picks the template's items made for it (<lang>).
 LiveArea load_livearea(const std::string &app_dir, int vita_language = 1);
 
-// Decodes pictures on a worker thread, so moving between bubbles never waits
+// Decodes pictures on two worker threads, so moving between bubbles never waits
 // for a PNG.
 class ImageLoader {
 public:

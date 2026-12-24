@@ -33,12 +33,14 @@
 #include <algorithm>
 #include <unordered_map>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <memory>
 #include <sstream>
+#include <thread>
 
 namespace vfe {
 
@@ -103,7 +105,6 @@ constexpr float LIBRARY_EMPTY_H = 74.f;
 // Menus of actions, and what they do.
 constexpr float MENU_W = 300.f;
 constexpr float MENU_ROW_H = 54.f;
-// Pictures of the Store's ports come back from the image loader under these ids.
 // How the Store's All ports are ordered (its Y menu), as kept.
 enum ShopSort { SORT_DOWNLOADS, SORT_NEWEST, SORT_NAME, SORT_COUNT };
 constexpr const char *SORT_NAMES[SORT_COUNT] = { "Most downloaded", "Newest release", "Name (A\u2013Z)" };
@@ -120,8 +121,6 @@ constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
 enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_DELETE_LOSSLESS = 107, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER, ACT_RENAME_GAME, ACT_PATCHES, ACT_PATCH,
     ACT_EXP_INSTALL = 200, ACT_EXP_INSTALL_ZRIF, ACT_EXP_OPEN_DIR, ACT_EXP_TOGGLE_SCAN, ACT_EXP_INSTALL_FOLDER, ACT_EXP_INSTALL_CURRENT_FOLDER, ACT_EXP_SMB_CONNECT, ACT_EXP_SMB_DISCONNECT, ACT_EXP_SMB_EDIT, ACT_EXP_SMB_DELETE, ACT_EXP_SMB_DELETE_CONFIRM, ACT_EXP_USB_EJECT };
-
-// The bar the button hints sit on.
 
 // The Settings app: a glass card of rows, and a glass panel of choices.
 constexpr float CARD_X = 160.f;
@@ -140,13 +139,11 @@ constexpr float PANEL_ROW_H = 60.f;
 
 const Color SEPARATOR{ 1.f, 1.f, 1.f, 0.07f };
 const Color TEXT_DIM{ 1.f, 1.f, 1.f, 0.62f };
-const Color SETTINGS_GREEN = Color::hex(0x2f9a14);
 const Color WHITE{ 1, 1, 1, 1 };
 const Color SHADOW{ 0, 0, 0, 0.55f };
 
 // The firmware's Settings app: its bubble, picture and LiveArea.
 constexpr const char *SETTINGS_APP = "NPXS10015";
-// Where problems with Vista are reported (the Settings app's LiveArea).
 // Where problems with Vista go: its Discord (opened on a phone or computer;
 // the Switch's browser cannot run it).
 constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
@@ -646,7 +643,6 @@ private:
     void draw_settings();
     void draw_dialog();
     void draw_bottom(float live_amount);
-    void draw_hint_bar();
     void draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha);
     void draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app = false, bool store_app = false);
     void make_settings_glyph(const Image &icon);
@@ -779,6 +775,7 @@ private:
     float m_live_t = 0; // 0 home .. 1 LiveArea
     float m_launch_t = 0;
     float m_time = 0;
+    bool m_idle = false; // nobody has touched the console for a while: half the frames
     LiveTextures m_live;
     int m_live_app = -1;
     float m_live_content = 0; // the LiveArea's pictures fading in
@@ -988,7 +985,7 @@ private:
         std::vector<int> column; // each shelf's focused card
         std::vector<float> shelf_x; // and how far along it is scrolled
         std::vector<int> featured;
-        std::vector<int> wall; // the LiveArea's backdrop: the most downloaded ports with a picture
+        std::vector<int> wall; // the LiveArea's backdrop: the catalog's showcase, then the most downloaded
         int feature = 0;
         float feature_shown = 0.f, feature_wait = 0.f;
         std::vector<int> grid[3]; // pages 1 and 2: their ports in order
@@ -1380,7 +1377,7 @@ Result Frontend::run() {
         open_setup();
     if (m_dialog.open && m_host.sounds_enabled())
         m_mixer.play(Sound::notice);
-    double last = m_host.seconds();
+    double last = m_host.seconds(), used = last;
     Input input;
     while (!m_done && m_host.poll(input)) {
         const double now = m_host.seconds();
@@ -1400,6 +1397,12 @@ Result Frontend::run() {
         m_frame_draws += draws;
         m_frame_quads += quads;
         log_slow_frames(now, drawn_from - now, presented_from - drawn_from, m_host.seconds() - presented_from, draws);
+        // Left alone for a while, half the frames do: the battery and the fan rest.
+        if (input.held || input.touching || m_working.active || m_update_job.active || m_setup.open)
+            used = now;
+        m_idle = now - used > 10.0;
+        if (m_idle)
+            std::this_thread::sleep_for(std::chrono::milliseconds(17));
     }
     if (m_settings.open) // closed from the HOME menu
         close_settings();
@@ -1593,6 +1596,8 @@ Frontend::TouchList Frontend::touch_list() {
     if (m_settings.open) {
         if (m_settings.picker.open)
             return { &m_picker_fling, &m_settings.picker.scroll, picker_max() };
+        if (on_update_page())
+            return { &m_settings_fling, &m_update_scroll, std::max(0.f, m_update_content - m_update_view) };
         const float max = settings_max();
         if (max <= 0.f)
             return {};
@@ -2080,7 +2085,10 @@ void Frontend::update(float dt, const Input &raw_input) {
     scroll_tick(1, m_settings.scroll, ROW_H, m_settings.open && !picker.open && m_settings_fling.busy());
     scroll_tick(2, picker.scroll, PANEL_ROW_H, m_settings.open && picker.open && m_picker_fling.busy());
     if (m_settings.open) {
-        m_settings_fling.step(m_settings.scroll, settings_max(), dt);
+        if (on_update_page())
+            m_settings_fling.step(m_update_scroll, std::max(0.f, m_update_content - m_update_view), dt);
+        else
+            m_settings_fling.step(m_settings.scroll, settings_max(), dt);
         if (picker.open)
             m_picker_fling.step(picker.scroll, picker_max(), dt);
     }
@@ -2383,8 +2391,6 @@ void Frontend::show_live(const LiveArea &area) {
     m_live.loaded = true;
 }
 
-// A LiveArea read: kept for its next opening. The Settings app's stays; of the
-// others, the last few.
 // LiveAreas are read in the home screen's language: those kept are read again.
 void Frontend::live_language_changed() {
     if (m_loader)
@@ -2392,6 +2398,8 @@ void Frontend::live_language_changed() {
     m_live_ahead.clear();
 }
 
+// A LiveArea read: kept for its next opening. The Settings app's stays; of the
+// others, the last few.
 void Frontend::keep_live(const std::string &app_dir, LiveArea &&area) {
     std::erase_if(m_live_ahead, [&](const auto &kept) { return kept.first == app_dir; });
     m_live_ahead.emplace_back(app_dir, std::move(area));
@@ -2652,7 +2660,7 @@ void Frontend::handle_support(uint32_t pressed, const Input &input) {
 }
 
 // The ask (a cup, the hours played, and that it is the only time, signed), or the QR
-// code of the Ko-fi page with its address: the Switch has no browser to open it.
+// code of the Ko-fi page with its address.
 void Frontend::draw_support() {
     SupportAsk &sp = m_support;
     const float t = ease_out(sp.t), in = ease_out(sp.stage_t);
@@ -3040,7 +3048,7 @@ void Frontend::open_picker() {
     if (setting.text) {
         // Typed on the console's keyboard.
         std::string text = setting.choices.empty() ? std::string() : setting.choices[0].value;
-        if (m_host.edit_text(setting.label, text, setting.max_length) && !text.empty()
+        if (m_host.edit_text(std::string(m_lang(setting.label)), text, setting.max_length) && !text.empty()
             && (setting.choices.empty() || text != setting.choices[0].value)) {
             setting.choices = { { setting.secret ? secret_label(text) : text, text } };
             setting.value = 0;
@@ -3295,7 +3303,6 @@ void Frontend::handle_patches(uint32_t pressed, uint32_t repeated, const Input &
 }
 
 void Frontend::draw_patches() {
-    // As a game's Settings: over its blurred picture, a glass card of rows.
     const float t = ease_out(m_patches.t);
     if (m_patches.app < 0 || m_patches.app >= static_cast<int>(m_apps.size()))
         return;
@@ -4126,7 +4133,7 @@ void Frontend::act(int action) {
     case ACT_ICON: {
         // Icons come from SteamGridDB, with the player's own key.
         std::string key = m_host.preference("steamgriddb-key");
-        if (key.empty() && m_host.edit_text("SteamGridDB API key", key, 64) && !key.empty())
+        if (key.empty() && m_host.edit_text(std::string(m_lang("SteamGridDB API key")), key, 64) && !key.empty())
             m_host.set_preference("steamgriddb-key", key);
         if (key.empty()) {
             show_dialog("Icons come from SteamGridDB, which needs a free API key: sign in at steamgriddb.com, then open "
@@ -4468,7 +4475,6 @@ std::vector<std::string> Frontend::wrap(const std::string &english, float size, 
 }
 
 void Frontend::draw_glow_ring(const Rect &rect, float radius, float alpha) {
-    // Focus: a soft blue glow behind and a light ring that breathes.
     const float p = pulse();
     m_gfx.rounded_rect(Rect::centered(rect.cx(), rect.cy(), rect.w + 8.f, rect.h + 8.f), radius + 4.f,
         accent().color.with_alpha((0.3f + 0.25f * p) * alpha), 24.f);
@@ -4595,8 +4601,6 @@ void Frontend::draw_status(float live_amount) {
     // Right: the time and the battery.
     if (intro_at(0.18f, 0.45f) > 0.f)
         m_look.status(m_host.status(), ease_out(intro_at(0.18f, 0.45f)));
-}
-void Frontend::draw_hint_bar() {
 }
 void Frontend::draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha) {
     std::vector<std::pair<char, std::string>> list;
@@ -5107,8 +5111,6 @@ void Frontend::draw_live(float live_amount) {
                     WHITE.with_alpha(content), Align::left, true);
             } else if (m_icons[m_live_app])
                 m_gfx.image(m_icons[m_live_app], Rect::centered(gate.cx(), gate.y + 76.f, 104.f, 104.f), 0);
-            else if (m_apps[m_live_app].settings_app)
-                draw_sliders_icon(gate.cx(), gate.y + 74.f, 64.f, WHITE);
         }
         m_gfx.rounded_outline(gate, 13.f, 3.5f, { 1, 1, 1, focused ? 0.62f + 0.3f * p : 0.45f });
         const Rect start = Rect::centered(gate.cx(), gate.y + gate.h - 30.f, 150.f, 40.f);
@@ -5141,10 +5143,7 @@ void Frontend::draw_launch() {
 }
 
 void Frontend::draw_settings() {
-    // The Settings app opens over the focused game's blurred picture: a glass
-    // card of rows, and the choices in a glass panel from the right.
     const float t = ease_out(m_settings.t);
-    // The game's page: its blurred picture over what was on screen.
     draw_background(t);
     m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.15f * t }, { 0, 0, 0, 0.3f * t });
     m_gfx.set_transform({ lerp(0.97f, 1.f, t), SCREEN_W * 0.5f, SCREEN_H * 0.5f, 0, 0, t });
@@ -5395,9 +5394,7 @@ void Frontend::open_setup(bool over_screen) {
     m_setup_shown = true;
     m_setup.from_settings = over_screen;
     if (over_screen) {
-        // Its making takes a moment (the wallpapers' tiles, the icons, Vita3K-nx's
-        // folder on the card): done once the screen has gone, so nothing stands
-        // frozen on it, and the long frame does not skip its coming in.
+        // Its making takes a moment: done once the screen has gone.
         m_setup.cover = 0.f;
         m_setup.prepare_pending = true;
         if (m_host.sounds_enabled())
@@ -5408,7 +5405,6 @@ void Frontend::open_setup(bool over_screen) {
 }
 
 void Frontend::prepare_setup() {
-    // Each part timed for the log: from Settings, it opened on a frozen screen.
     double mark = m_host.seconds();
     const auto took = [&] {
         const double now = m_host.seconds();
@@ -5731,7 +5727,7 @@ void Frontend::setup_activate(int id) {
     }
     if (id == SC_NAME) {
         std::string name = m_host.user_name();
-        if (m_host.edit_text("Your name", name, 16) && !name.empty())
+        if (m_host.edit_text(std::string(m_lang("Your name")), name, 16) && !name.empty())
             m_host.set_user_name(name);
         return;
     }
@@ -5739,7 +5735,7 @@ void Frontend::setup_activate(int id) {
         // A key from another app's settings, or typed in: kept at once.
         std::string key = m_setup.key;
         if (id == SC_KEY_TYPE) {
-            if (!m_host.edit_text("SteamGridDB API key", key, 64))
+            if (!m_host.edit_text(std::string(m_lang("SteamGridDB API key")), key, 64))
                 return;
             key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
             if (key.empty())
@@ -6050,11 +6046,6 @@ void Frontend::draw_setup() {
     m_gfx.rounded_rect({ bx - br * 0.72f, by - br * 0.86f, br * 1.44f, br * 0.8f }, br * 0.4f, { 1, 1, 1, 0.32f * in }, { 1, 1, 1, 0.f });
     const Color mark = WHITE.with_alpha(in);
     switch (st.step) {
-    case SETUP_LANGUAGE: // a globe
-        m_gfx.rounded_outline(Rect::centered(bx, by, 42.f, 42.f), 21.f, 3.5f, mark);
-        m_gfx.rounded_outline(Rect::centered(bx, by, 18.f, 42.f), 9.f, 3.f, mark);
-        m_gfx.segment(bx - 20.f, by, bx + 20.f, by, 3.f, mark);
-        break;
     case SETUP_WELCOME: // a bubble
         m_gfx.rounded_outline(Rect::centered(bx, by, 40.f, 40.f), 20.f, 4.f, mark);
         m_gfx.rounded_rect(Rect::centered(bx - 7.f, by - 7.f, 9.f, 9.f), 4.5f, mark);
@@ -6069,7 +6060,7 @@ void Frontend::draw_setup() {
         break;
     case SETUP_KERNEL: // three layers: the system Vista stands on
         for (int layer = 0; layer < 3; layer++)
-            m_gfx.rounded_rect(Rect::centered(bx, by - 12.f + layer * 12.f, 40.f - layer * 0.f, 8.f), 4.f, mark.with_alpha(mark.a * (1.f - layer * 0.25f)));
+            m_gfx.rounded_rect(Rect::centered(bx, by - 12.f + layer * 12.f, 40.f, 8.f), 4.f, mark.with_alpha(mark.a * (1.f - layer * 0.25f)));
         break;
     case SETUP_SYSTEM: // a chip
         m_gfx.rounded_outline(Rect::centered(bx, by, 38.f, 38.f), 7.f, 4.f, mark);
@@ -6087,10 +6078,6 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect(Rect::centered(bx + 9.f, by - 6.f, 8.f, 8.f), 4.f, mark);
         m_gfx.segment(bx - 15.f, by + 10.f, bx - 4.f, by - 1.f, 3.5f, mark);
         m_gfx.segment(bx - 4.f, by - 1.f, bx + 6.f, by + 10.f, 3.5f, mark);
-        break;
-    case SETUP_LOOK: // three drops of colour
-        for (int i = 0; i < 3; i++)
-            m_gfx.rounded_rect(Rect::centered(bx - 14.f + i * 14.f, by + (i == 1 ? -8.f : 6.f), 16.f, 16.f), 8.f, mark);
         break;
     default:
         draw_check(bx, by, 34.f, mark);
@@ -6352,7 +6339,7 @@ void Frontend::draw_setup() {
         // Supporting Vista: Ko-fi's card, to read (its address is on it).
         draw_support_card(Rect::centered(panel.cx() + shift, content_y + 60.f, 600.f, 128.f), in, false,
             "Vista took a lot of work and stays free. If you'd like to support it, supporters get a special role on the Discord.");
-    } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
+    } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME) {
         // Done already: a quiet tick.
         draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));
     }
@@ -6715,7 +6702,6 @@ void Frontend::draw_library(float alpha, float offset) {
     m_look.glass(card, 30.f, 1.f, 0.46f);
     m_look.text_shadowed("Library", card.x + 36.f, card.y + 52.f, 28.f, WHITE, Align::left, true);
 
-    // Clean File Explorer pill in the Library header (SD, USB, SMB).
     if (m_host.explorer_available()) {
         const Rect exp = library_explorer_rect();
         const bool exp_focused = m_library_focus == -2 && !m_menu.open && !m_explorer.open && m_settings.t <= 0.f;
@@ -6829,13 +6815,13 @@ void Frontend::draw_library(float alpha, float offset) {
             const int app = item.title_id.empty() ? -1 : app_index(item.title_id);
             icon = app >= 0 && m_icons[app] ? &m_icons[app] : (row.index < static_cast<int>(m_pending_icons.size()) ? &m_pending_icons[row.index] : nullptr);
             title = item.title;
-            detail = item.kind;
+            detail = m_lang(item.kind);
             if (!item.title_id.empty())
                 detail += "  \u00B7  " + item.title_id;
             if (!item.version.empty())
                 detail += "  \u00B7  " + item.version;
             if (!item.note.empty())
-                detail += "  \u00B7  " + item.note;
+                detail += "  \u00B7  " + std::string(m_lang(item.note));
             if (!item.source.empty())
                 detail += "  \u00B7  " + item.source;
             right = size_text(item.size);

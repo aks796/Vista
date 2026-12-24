@@ -353,9 +353,8 @@ public:
             return false;
         }
 
-        m_surface = eglCreateWindowSurface(m_display, config,
-            static_cast<EGLNativeWindowType>(m_nwindow), nullptr);
-        if (m_surface == EGL_NO_SURFACE) {
+        m_config = config;
+        if (!create_surface()) {
             LOG_ERROR("Failed to create the Switch EGL window surface (error {:#x})",
                 static_cast<unsigned>(eglGetError()));
             destroy_render_context();
@@ -395,13 +394,40 @@ public:
         return true;
     }
 
+#ifndef __SWITCH2__
+    // The home screen's picture: 1080p on the TV, 720p on the console. Before the context
+    // is made, then for every frame; false when the window could not be made again.
+    bool follow_docking() {
+        const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+        if (m_docked == docked)
+            return true;
+        m_docked = docked;
+        // A window with buffers keeps its size.
+        const bool shown = m_surface != EGL_NO_SURFACE;
+        if (shown) {
+            done_current();
+            eglDestroySurface(m_display, m_surface);
+            m_surface = EGL_NO_SURFACE;
+        }
+        nwindowSetDimensions(m_nwindow, docked ? 1920 : 1280, docked ? 1080 : 720);
+        if (!shown)
+            return true;
+        if (!create_surface() || !make_current()) {
+            LOG_ERROR("Home screen: no window after docking (error {:#x})", static_cast<unsigned>(eglGetError()));
+            return false;
+        }
+        set_vsync(true);
+        return true;
+    }
+#endif
+
     renderer::DisplayHandle handle() const override {
         return renderer::SwitchDisplayHandle{ m_nwindow };
     }
 
     // The drawable is the NWindow, not the TV. Its size is whatever libnx gave
-    // it (1280x720 unless nwindowSetDimensions is called) and VI scales that to
-    // the panel, so it does not follow the operation mode. Reporting the docked
+    // it (1280x720 unless nwindowSetDimensions is called: follow_docking()) and VI scales
+    // that to the panel, so it does not follow the operation mode. Reporting the docked
     // mode's 1920x1080 here instead made surface_matches_window_size() false on
     // every frame while docked, which rebuilt the swapchain once per frame.
     // On the Switch 2, libounce sizes the default window per mode
@@ -516,7 +542,16 @@ public:
     }
 
 private:
+    bool create_surface() {
+        m_surface = eglCreateWindowSurface(m_display, m_config, static_cast<EGLNativeWindowType>(m_nwindow), nullptr);
+        return m_surface != EGL_NO_SURFACE;
+    }
+
     NWindow *m_nwindow = nullptr;
+    EGLConfig m_config = nullptr;
+#ifndef __SWITCH2__
+    std::optional<bool> m_docked; // the mode the window's size is for
+#endif
     EGLDisplay m_display = EGL_NO_DISPLAY;
     EGLSurface m_surface = EGL_NO_SURFACE;
     EGLContext m_context = EGL_NO_CONTEXT;
@@ -3858,6 +3893,10 @@ public:
     bool poll(vfe::Input &input) override {
         if (!appletMainLoop())
             return false;
+#ifndef __SWITCH2__
+        if (!m_frame.follow_docking())
+            return false;
+#endif
         trace_lifecycle();
         padUpdate(&m_pad);
         input = {};
@@ -4047,7 +4086,7 @@ public:
         }
     }
 
-    bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint = {}) override {
+    bool edit_text(const std::string &title, std::string &text, int max_length, const std::string &hint, bool any_script) override {
         SwkbdConfig keyboard{};
         if (R_FAILED(swkbdCreate(&keyboard, 0)))
             return false;
@@ -4057,7 +4096,7 @@ public:
         if (!hint.empty())
             swkbdConfigSetGuideText(&keyboard, hint.c_str());
         swkbdConfigSetStringLenMax(&keyboard, static_cast<u32>(max_length));
-        swkbdConfigSetType(&keyboard, SwkbdType_Latin);
+        swkbdConfigSetType(&keyboard, any_script ? SwkbdType_Normal : SwkbdType_Latin);
         std::vector<char> output(static_cast<size_t>(max_length) * 4 + 1, 0);
         const Result rc = swkbdShow(&keyboard, output.data(), output.size());
         swkbdClose(&keyboard);
@@ -4912,6 +4951,9 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     HomeOutcome outcome = HomeOutcome::unavailable;
     {
         SwitchFrameHost frame(nwindowGetDefault());
+#ifndef __SWITCH2__
+        frame.follow_docking();
+#endif
         if (frame.initialize_for_backend(renderer::Backend::OpenGL, "OpenGL", false, false) && frame.make_current()
             && vfe::load_gl([](const char *name) { return reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(eglGetProcAddress(name))); })) {
             frame.set_vsync(true);
@@ -5062,6 +5104,7 @@ std::string select_title_from_menu() {
 // normalised to the 1280x720 panel and handle_touch_event maps them through the
 // render viewport to the Vita's front touchscreen. (The guest must actually read
 // touch, e.g. via libsystemgesture from the installed firmware.)
+
 // Stick-driven pointer for games whose menus only answer the front
 // touchscreen. Drawn in the overlay's 960x544 Vita-screen space, which is the
 // same space the normalized touch coordinates address, so one position serves

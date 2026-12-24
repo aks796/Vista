@@ -61,7 +61,6 @@ public:
         std::string kind, title, detail, phase;
         std::vector<std::string> icons;
         float progress = -1.f; // below 0: none yet in this phase
-        int phase_serial = 0;
         std::vector<Row> rows;
         bool asking = false;
         int question = 0; // counts questions

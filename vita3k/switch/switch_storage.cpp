@@ -1183,7 +1183,6 @@ std::string usb_volume_id(const UsbHsFsDevice &dev) {
 UsbVolume make_usb_volume(const UsbHsFsDevice &dev) {
     UsbVolume v;
     v.id = usb_volume_id(dev);
-    v.physical_id = usb_physical_id(dev);
     v.mount_alias = dev.name;
     v.path = dev.name;
     if (!v.path.empty() && v.path.back() != '/')
@@ -1625,10 +1624,6 @@ bool is_smb_path(const std::string &path) {
         return false;
     const size_t colon = path.find(':', plen);
     return colon != std::string::npos && colon > plen;
-}
-
-bool is_external_path(const std::string &path) {
-    return is_usb_path(path) || is_smb_path(path);
 }
 
 std::string source_badge_for_path(const std::string &path) {

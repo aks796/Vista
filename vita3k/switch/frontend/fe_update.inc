@@ -294,7 +294,7 @@ void Frontend::draw_update_page() {
             gap = 12.f;
             continue;
         }
-        for (const std::string &wrapped : m_fonts.wrap(paragraph, body_size, body_w)) {
+        for (const std::string &wrapped : wrap(paragraph, body_size, body_w)) {
             lines.push_back({ wrapped, body_size, false, Color{ 1, 1, 1, 0.86f }, gap });
             gap = 0.f;
         }

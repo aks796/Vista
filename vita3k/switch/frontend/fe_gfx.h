@@ -67,7 +67,6 @@ struct Texture {
     uint32_t id = 0;
     int width = 0;
     int height = 0;
-    bool alpha_only = false;
     bool opaque = false; // no pixel lets what is under it through
     explicit operator bool() const { return id != 0; }
 };

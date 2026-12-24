@@ -245,15 +245,10 @@ int griddb_icon_choices(const std::string &key, long game, std::vector<GridDbArt
         }
         for (const auto &object : json_data_objects(response)) {
             GridDbArtwork art;
-            long width = 0, height = 0;
-            json_object_number(object, "width", width);
-            json_object_number(object, "height", height);
             if (!json_object_string(object, "url", art.url) || art.url.empty() || !seen.insert(art.url).second)
                 continue;
             if (!json_object_string(object, "thumb", art.thumbnail) || art.thumbnail.empty())
                 art.thumbnail = art.url;
-            art.width = static_cast<int>(width);
-            art.height = static_cast<int>(height);
             out.push_back(std::move(art));
             if (out.size() >= 48)
                 return GRIDDB_OK;

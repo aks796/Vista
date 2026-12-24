@@ -49,14 +49,12 @@ void InstallReport::begin(const std::string &kind, const std::string &title, con
     m_state.icons = icons;
     m_state.phase.clear();
     m_state.progress = -1.f;
-    m_state.phase_serial++;
 }
 
 void InstallReport::phase(const std::string &text) {
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_state.phase = text;
     m_state.progress = -1.f;
-    m_state.phase_serial++;
 }
 
 void InstallReport::progress(float fraction) {
@@ -230,12 +228,10 @@ private:
     int last_first_row();
     void draw_question();
     void draw_hints(const std::vector<std::pair<char, std::string>> &hints, float alpha);
-    void draw_button(char letter, float cx, float cy, float alpha);
     void draw_glass(const Rect &rect, float radius, float alpha);
     void draw_badge(Outcome outcome, float cx, float cy, float size, float alpha);
     void draw_orbit(float cx, float cy, float radius, float alpha);
     std::vector<std::string> wrap(const std::string &english, float size, float width, bool bold = false);
-    Rect yes_pill() const { return m_yes_pill; }
 
     Host &m_host;
     const Options &m_options;
@@ -810,10 +806,6 @@ void InstallScreen::draw_rows() {
         const float age = static_cast<float>(count - 1 - i);
         draw_row(row, y, ROW_H, t * enter * (1.f - 0.16f * age));
     }
-}
-
-void InstallScreen::draw_button(char letter, float cx, float cy, float alpha) {
-    m_look.button(letter, cx, cy, 27.f, alpha);
 }
 
 void InstallScreen::draw_hints(const std::vector<std::pair<char, std::string>> &hints, float alpha) {

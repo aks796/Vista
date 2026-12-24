@@ -274,8 +274,10 @@ Image make_wallpaper(const std::string &name, int width, int height) {
 
 namespace {
 
+constexpr int WALLPAPER_SIDE = 1920;
+
 // A picture as the wallpaper needs it: cut to the screen's shape (a little off, as a Vita
-// theme's are, it is only stretched) and no larger than the screen.
+// theme's are, it is only stretched) and no larger than the TV's 1080p.
 Image screen_shaped(Image source) {
     constexpr float SCREEN = SCREEN_W / SCREEN_H, NEAR = 1.06f;
     const float shape = static_cast<float>(source.width) / static_cast<float>(source.height);
@@ -289,7 +291,7 @@ Image screen_shaped(Image source) {
             std::memcpy(&cut.rgba[y * cut.width * 4], &source.rgba[((y + y0) * source.width + x0) * 4], static_cast<size_t>(cut.width) * 4);
         source = std::move(cut);
     }
-    return fitted(std::move(source), static_cast<int>(SCREEN_W));
+    return fitted(std::move(source), WALLPAPER_SIDE);
 }
 
 } // namespace
@@ -318,12 +320,13 @@ std::string wallpaper_cache_path(const Theme &theme, const std::string &dir) {
         return {};
     if (is_builtin_wallpaper(theme.wallpaper))
         return dir + "/wallpaper-" + theme.wallpaper + "-" + std::to_string(WALLPAPER_VERSION) + ".bin";
-    // A picture of the user's: its name, size and time say when it changed.
+    // A picture of the user's: its name, size and time say when it changed, and the size
+    // of the copy how it was made.
     struct stat st{};
     if (stat(theme.wallpaper.c_str(), &st) != 0)
         return {};
     uint32_t h = 2166136261u;
-    for (const char c : theme.wallpaper + "|" + std::to_string(st.st_size) + "|" + std::to_string(st.st_mtime))
+    for (const char c : theme.wallpaper + "|" + std::to_string(st.st_size) + "|" + std::to_string(st.st_mtime) + "|" + std::to_string(WALLPAPER_SIDE))
         h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
     char name[64];
     std::snprintf(name, sizeof(name), "/wallpaper-picture-%08x.bin", h);
@@ -882,15 +885,16 @@ void Look::pill(const Rect &rect, const std::string &label, char letter, bool li
         g.rounded_outline(rect, r, 1.2f, { 1, 1, 1, 0.22f * alpha });
     }
     const float size = 19.f;
-    const float text_w = m_fonts->measure(label, size, lit);
     const float disc = letter ? 26.f : 0.f;
+    const float room = rect.w - 24.f - (letter ? disc + 10.f : 0.f);
+    const float text_w = std::min(m_fonts->measure(label, size, lit), room);
     const float content = text_w + (letter ? disc + 10.f : 0.f);
     float x = rect.cx() - content * 0.5f;
     if (letter) {
         button(letter, x + disc * 0.5f, rect.cy(), disc, alpha);
         x += disc + 10.f;
     }
-    m_fonts->draw(label, x, rect.cy() + m_fonts->cap_height(size, lit) * 0.5f, size, { 1, 1, 1, alpha }, Align::left, lit);
+    m_fonts->draw(label, x, rect.cy() + m_fonts->cap_height(size, lit) * 0.5f, size, { 1, 1, 1, alpha }, Align::left, lit, room);
 }
 
 void Look::text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {

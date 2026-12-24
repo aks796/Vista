@@ -427,7 +427,7 @@ void Frontend::shop_update(float dt, const Input &input) {
         return;
     // How smooth the Store is, in the log every 5 s while it is open: frames over
     // 20 ms and the slowest one.
-    if (s.open) {
+    if (s.open && !m_idle) {
         m_shop_perf_frames++;
         m_shop_perf_slow += dt > 0.020f;
         m_shop_perf_worst = std::max(m_shop_perf_worst, dt);
@@ -559,7 +559,6 @@ void Frontend::shop_update(float dt, const Input &input) {
     const int moving = s.drag >= 0 ? s.drag : s.row - 1;
     scroll_tick(4, moving >= 0 && moving < static_cast<int>(s.shelf_x.size()) ? s.shelf_x[moving] : 0.f, S_CARD_STEP,
         s.drag >= 0 || s.shelf_fling.busy());
-    (void)input;
 }
 
 // A finger on the Store: sideways it moves a shelf or the banner (or turns
@@ -1067,8 +1066,8 @@ void Frontend::draw_store_icon(float cx, float cy, float d, float alpha, bool sq
             { 1, 1, 1, 0.f });
 }
 
-// The Store's LiveArea backdrop: the wall the loader composed from the most
-// downloaded ports' own LiveArea pictures (store_wall), with the panel's corners,
+// The Store's LiveArea backdrop: the wall the loader composed from ports' own
+// LiveArea pictures (store_wall), with the panel's corners,
 // under a blue tint that deepens toward the foot. (Its gate is drawn with the
 // others, in draw_live.)
 void Frontend::draw_store_live(const Rect &panel, float content) {
@@ -1308,7 +1307,7 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
         for (int i = 0; i < n; i++) {
             const float near = clamp01(1.f - std::fabs(i - s.feature_shown));
             const float w = 9.f + 17.f * near;
-            const float x = hero.x + hero.w - 40.f - (n - 1 - i) * 18.f - (i < n - 1 ? 17.f : 0.f) * 0.f;
+            const float x = hero.x + hero.w - 40.f - (n - 1 - i) * 18.f;
             m_gfx.rounded_rect({ x - w, hero.y + hero.h - 30.f, w, 9.f }, 4.5f, { 1, 1, 1, (0.4f + 0.55f * near) * alpha });
         }
         if (current)
@@ -1851,7 +1850,7 @@ void Frontend::want_theme_art(int index) {
 // Typed on the console's keyboard; an empty search shows every theme again.
 void Frontend::theme_search() {
     std::string text = m_themes.search;
-    if (!m_host.edit_text(std::string(m_lang("Search themes")), text, 64))
+    if (!m_host.edit_text(std::string(m_lang("Search themes")), text, 64, {}, true))
         return;
     while (!text.empty() && text.back() == ' ')
         text.pop_back();

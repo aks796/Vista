@@ -1467,13 +1467,12 @@ static bool is_only_dump_folder(const fs::path &folder) {
 // ux0:data next to its .vpk: in a folder of the port's own, every folder beside
 // the .vpk; loose in install/, the folders whose name starts the .vpk's
 // (superhexagon/ for superhexagon_vita.vpk).
-static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::path &staging_dir) {
+static std::vector<fs::path> port_data_folders(const fs::path &vpk) {
     std::vector<fs::path> folders;
     const fs::path parent = vpk.parent_path();
     // install/ and its helper folders are not a port's own folder; only a
     // subfolder directly under staging (install/<port>/) counts as an own folder
     // so unrelated sibling folders on USB, SMB, or custom SD paths are not copied.
-    (void)staging_dir;
     const bool own_folder = !is_staging_folder(parent) && is_staging_folder(parent.parent_path());
     const std::string stem = lower(vpk.stem().string());
     std::error_code ec;
@@ -2401,7 +2400,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 }
                 if (ok_count == installed.size() && lower(archive.extension().string()) == ".vpk") {
                     // An so_loader port's game data goes to ux0:data with it.
-                    for (const fs::path &data : port_data_folders(archive, staging_dir)) {
+                    for (const fs::path &data : port_data_folders(archive)) {
                         const std::string name = data.filename().string();
                         if (move_port_data(emuenv, ui, data)) {
                             ui.note("Its data went to ux0:data/" + name + ".");
@@ -2580,9 +2579,8 @@ namespace {
 template <typename Install>
 void with_install_setup(s32 preferred_core, Install &&install) {
     const SwitchStayAwake awake;
-    // Faster install: enable CPU boost (overclock) for the whole install. FastLoad
-    // also throttles the GPU, which is fine here - the install is crypto + SD-IO
-    // bound and only paints a tiny progress UI.
+    // The CPU's boost for the whole install, which is mostly decryption. (It also
+    // slows the GPU down, enough of which is left for the install screen.)
     appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
 
     // Keep the work on the application cores (0/1/2) and OFF core 3, which is
@@ -2758,7 +2756,7 @@ void make_switch_install_folders() {
 
 std::vector<std::string> switch_port_data_folders(const std::string &vpk_path) {
     std::vector<std::string> names;
-    for (const fs::path &folder : port_data_folders(fs::path(vpk_path), fs::path(VITA3K_SWITCH_SD_DIR "install")))
+    for (const fs::path &folder : port_data_folders(fs::path(vpk_path)))
         names.push_back(folder.filename().string());
     return names;
 }

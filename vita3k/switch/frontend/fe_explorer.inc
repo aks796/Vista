@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // File Explorer (SD, USB, SMB), SMB configuration, and Library scan folders.
-// Included inside Frontend in frontend.cpp, matching Vista's frosted-glass UI.
+// Included inside Frontend in frontend.cpp.
 
 namespace {
 
@@ -87,7 +87,6 @@ void Frontend::explorer_refresh_state() {
     m_explorer.state = m_host.explorer_state();
     m_explorer.state_loaded = true;
 
-    // Rebuild sidebar items cleanly.
     auto &items = m_explorer.sidebar;
     items.clear();
     items.push_back({ ExplorerSidebar::sd, 0, "sdmc:/", "SD Card",
@@ -116,7 +115,7 @@ void Frontend::explorer_refresh_state() {
     if (m_explorer.side_focus >= static_cast<int>(items.size()))
         m_explorer.side_focus = std::max(0, static_cast<int>(items.size()) - 1);
 
-    // If the currently open USB drive or SMB share disappeared, fall back to SD cleanly.
+    // If the currently open USB drive or SMB share disappeared: the SD card.
     if (m_explorer.open && !m_explorer.current_path.empty()) {
         const std::string dev = explorer_device_prefix(m_explorer.current_path);
         bool still_valid = (dev == "sdmc:");
@@ -330,7 +329,6 @@ void Frontend::update_explorer(float dt) {
     if (!m_explorer.open)
         return;
 
-    // Receive async directory listings.
     ExplorerListing fresh;
     if (m_host.explorer_take_listing(fresh) && fresh.path == m_explorer.current_path) {
         m_explorer.listing = std::move(fresh);
@@ -345,7 +343,6 @@ void Frontend::update_explorer(float dt) {
         m_explorer.list_focus = std::clamp(m_explorer.list_focus, 0, max_idx);
     }
 
-    // Receive async SMB test/save results.
     if (m_explorer.smb_testing) {
         bool ok = false;
         std::string msg, saved_id;
@@ -369,7 +366,6 @@ void Frontend::update_explorer(float dt) {
         }
     }
 
-    // Smooth auto-scroll toward focused row.
     if (m_explorer.sub == ExplorerSub::browse) {
         // The sidebar follows its focused row once there are more sources than fit.
         float side = m_explorer.side_scroll;
@@ -685,7 +681,6 @@ void Frontend::handle_explorer(uint32_t pressed, uint32_t repeated, const Input 
     }
 
     if (tapped(input)) {
-        // Tap inside Left Sidebar.
         const Rect side_rect{ EXP_CARD.x, EXP_CARD.y, EXP_SIDE_W, EXP_CARD.h };
         if (inside(side_rect, input.touch_x, input.touch_y)) {
             m_explorer.pane = 0;
@@ -698,7 +693,6 @@ void Frontend::handle_explorer(uint32_t pressed, uint32_t repeated, const Input 
             }
             return;
         }
-        // Tap inside Right File List.
         const Rect list_view{ EXP_CARD.x + EXP_SIDE_W, EXP_CARD.y + EXP_HEADER_H, EXP_CARD.w - EXP_SIDE_W, EXP_CARD.h - EXP_HEADER_H };
         if (inside(list_view, input.touch_x, input.touch_y) && !m_explorer.listing.busy) {
             m_explorer.pane = 1;
@@ -852,16 +846,13 @@ void Frontend::draw_explorer() {
         return;
     }
 
-    // --- ExplorerSub::browse (2-pane glass modal) ---
     const Rect &card = EXP_CARD;
     m_gfx.set_transform({ lerp(0.96f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.52f);
 
-    // Subtle darker tint for Left Sidebar + crisp vertical divider.
     m_gfx.rounded_rect({ card.x + 1.f, card.y + 1.f, EXP_SIDE_W - 1.f, card.h - 2.f }, 27.f, { 0, 0, 0, 0.18f });
     m_gfx.rect({ card.x + EXP_SIDE_W, card.y + 14.f, 1.f, card.h - 28.f }, { 1, 1, 1, 0.11f }, { 1, 1, 1, 0.11f });
 
-    // --- Left Sidebar ---
     m_explorer.side_hits.clear();
     const std::string active_dev = explorer_device_prefix(m_explorer.current_path);
     const Rect side_clip{ card.x + 6.f, card.y + 10.f, EXP_SIDE_W - 12.f, card.h - 20.f };
@@ -941,7 +932,6 @@ void Frontend::draw_explorer() {
     }
     m_gfx.set_clip(nullptr);
 
-    // --- Right Pane Header (Breadcrumbs) ---
     const float rx = card.x + EXP_SIDE_W;
     const float rw = card.w - EXP_SIDE_W;
     const std::string crumbs = explorer_breadcrumbs(m_explorer.current_path);
@@ -960,7 +950,6 @@ void Frontend::draw_explorer() {
 
     m_gfx.rect({ rx + 14.f, card.y + EXP_HEADER_H, rw - 28.f, 1.f }, SEPARATOR, SEPARATOR);
 
-    // --- Right Pane File & Folder List ---
     const Rect list_view{ rx, card.y + EXP_HEADER_H + 4.f, rw, card.h - EXP_HEADER_H - 12.f };
     m_gfx.set_clip(&list_view);
     if (m_explorer.listing.busy) {
@@ -1055,7 +1044,6 @@ void Frontend::draw_explorer() {
     }
     m_gfx.set_clip(nullptr);
 
-    // Scrollbar for right file list.
     const float max_s = explorer_list_max();
     if (max_s > 0.f) {
         const float vh = list_view.h;
@@ -1065,7 +1053,6 @@ void Frontend::draw_explorer() {
         m_gfx.rounded_rect({ card.x + card.w - 10.f, by, 4.f, bh }, 2.f, { 1, 1, 1, 0.24f });
     }
 
-    // Transient toast banner at bottom center of Explorer.
     if (m_explorer.toast_timer > 0.f && !m_explorer.toast.empty()) {
         const float ta = clamp01(m_explorer.toast_timer / 0.35f);
         const float tw = m_fonts.measure_raw(m_explorer.toast, 15.f, true) + 42.f;

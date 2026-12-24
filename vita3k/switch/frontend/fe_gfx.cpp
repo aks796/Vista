@@ -275,7 +275,6 @@ Texture Gfx::create_alpha_texture(int width, int height) {
     Texture texture;
     texture.width = width;
     texture.height = height;
-    texture.alpha_only = true;
     std::vector<uint8_t> zero(static_cast<size_t>(width) * height, 0);
     glGenTextures(1, &texture.id);
     glBindTexture(GL_TEXTURE_2D, texture.id);

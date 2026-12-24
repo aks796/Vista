@@ -39,7 +39,6 @@ struct GridDbGame {
 
 struct GridDbArtwork {
     std::string url, thumbnail;
-    int width = 0, height = 0;
 };
 
 int griddb_search(const std::string &key, const std::string &title, std::vector<GridDbGame> &results);

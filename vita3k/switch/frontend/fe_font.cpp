@@ -29,8 +29,7 @@
 namespace vfe {
 
 namespace {
-// Glyphs at their size on the screen, every size and both weights: 1024 square
-// filled up docked (1.5x) and started over, re-rasterising what was on screen.
+// Glyphs at their size on the screen, every size and both weights.
 constexpr int ATLAS_SIZE = 2048;
 constexpr char32_t ELLIPSIS = U'…';
 } // namespace
