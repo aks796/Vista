@@ -74,6 +74,8 @@ struct CastedTexture {
     // holds the words before they are resized
     Image raw_copy_image;
     uint64_t scene_timestamp = 0;
+    // written_scene of the surface in the copy, 0 if the surface was drawn to after it
+    uint64_t written_scene = 0;
     uint32_t cropped_x = 0;
     uint32_t cropped_y = 0;
     uint32_t cropped_width = 0;
@@ -273,6 +275,10 @@ private:
     std::map<Address, SceGxmColorBaseFormat> phase_view_surfaces;
 
     void copy_word(ColorSurfaceCacheInfo &info, const Image &destination, uint32_t word);
+
+    // The rows of a typeless copy go through it. The GPU makes these copies one after the other, so they share it.
+    Block typeless_buffer;
+    bool reserve_typeless_buffer(uint32_t size);
 
     std::map<Address, ColorSurfaceCacheInfo *> color_address_lookup;
 

@@ -509,6 +509,7 @@ void DKSurfaceCache::cleanup() {
         free_image(cube.texture);
     cube_surfaces.clear();
 
+    typeless_buffer.destroy();
     color_address_lookup.clear();
     phase_view_surfaces.clear();
     depth_address_lookup.clear();
@@ -846,6 +847,15 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return view_of(info_added);
 }
 
+bool DKSurfaceCache::reserve_typeless_buffer(const uint32_t size) {
+    if (typeless_buffer && typeless_buffer.size >= size)
+        return true;
+    if (typeless_buffer)
+        state.defer([old_buffer = typeless_buffer]() mutable { old_buffer.destroy(); });
+    typeless_buffer = {};
+    return typeless_buffer.create(state.device, size, DkMemBlockFlags_GpuCached);
+}
+
 static DkImageFormat unsigned_sibling(DkImageFormat format) {
     switch (format) {
     case DkImageFormat_R8_Snorm: return DkImageFormat_R8_Unorm;
@@ -1110,8 +1120,8 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
                 casted = nullptr;
                 break;
             }
-            if (casted->scene_timestamp == scene_timestamp)
-                // already copied for this scene, don't do it again
+            if (casted->scene_timestamp == scene_timestamp || (casted->scene_timestamp != 0 && casted->written_scene == info.written_scene))
+                // already copied for this scene, or since the surface was last drawn to
                 return cast_lookup(*casted);
             break;
         }
@@ -1174,6 +1184,8 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
     }
 
     casted->scene_timestamp = scene_timestamp;
+    // the scene can still draw to its target
+    casted->written_scene = is_same_image ? 0 : info.written_scene;
 
     const DkCmdBuf cmd = state.pre_cmd;
     const DkImageView src_view = info.texture.view();
@@ -1245,17 +1257,17 @@ std::optional<TextureLookupResult> DKSurfaceCache::retrieve_color_surface_as_tex
         const uint32_t copy_w = std::min<uint32_t>({ width, casted->texture.width,
             start_bytes < row_bytes ? (row_bytes - start_bytes) / bytes_per_pixel_requested : 0 });
 
-        DkGpuAddr buffer;
         if (store_row_bytes > row_bytes || copy_w == 0 || copy_h == 0
-            || !state.rings[RING_STAGING].allocate(row_bytes * copy_h + start_bytes, buffer)) {
+            || !reserve_typeless_buffer(row_bytes * copy_h + start_bytes)) {
             LOG_ERROR_ONCE("A typeless copy of a surface could not be made");
+            casted->written_scene = 0;
         } else {
             state.pre_copy_barrier();
-            const DkCopyBuf rows{ buffer, row_bytes, 0 };
+            const DkCopyBuf rows{ typeless_buffer.gpu, row_bytes, 0 };
             const DkImageRect src_rect{ 0, start_sourced_line, 0, info.width, copy_h, 1 };
             dkCmdBufCopyImageToBuffer(cmd, &src_view, &src_rect, &rows, 0);
 
-            const DkCopyBuf words{ buffer + start_bytes, row_bytes, 0 };
+            const DkCopyBuf words{ typeless_buffer.gpu + start_bytes, row_bytes, 0 };
             const DkImageRect dst_rect{ 0, 0, 0, copy_w, copy_h, 1 };
             dkCmdBufCopyBufferToImage(cmd, &words, &dst_view, &dst_rect, 0);
         }
