@@ -163,10 +163,18 @@ static std::string chosen_icon(const std::string &title_id) {
 #define SWITCH32_BOOT_WATCH(on) ((void)0)
 #endif
 
+static std::atomic<bool> g_exit_locked{ false };
+
+static void release_exit_lock() {
+    if (g_exit_locked.exchange(false))
+        appletUnlockExit();
+}
+
 // Restarts this program into Vista. In the 32-bit build every restart of
 // Vista's own goes through switch32_restart_program: over a game (started from
 // the Homebrew Menu) the next start would otherwise give the game back.
 static Result vista_restart_program() {
+    release_exit_lock();
 #ifdef VITA3K_SWITCH32
     return switch32_restart_program();
 #else
@@ -589,6 +597,7 @@ static void leave_session(int exit_code, const char *note) {
         logger->flush();
     const bool exiting = g_teardown_exiting.load(std::memory_order_relaxed);
     const auto exit_application_now = [exit_code]() {
+        release_exit_lock();
         Service *const self_controller = appletGetServiceSession_SelfController();
         if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0))) {
             for (int i = 0; i < 50; ++i)
@@ -7011,6 +7020,25 @@ static void hide_switch_quick_menu(app::AppSessionController &controller,
     }
 }
 
+// Without it "Close" in the HOME Menu ends the process where it is. With it appletMainLoop() returns false and the
+// system waits up to 15 seconds, for the play time, the shader caches and a save that is being written.
+class ExitLock {
+public:
+    ExitLock() {
+        g_exit_locked = R_SUCCEEDED(appletLockExit());
+    }
+    ~ExitLock() {
+#ifdef __SWITCH2__
+        if (g_exit_locked.exchange(false))
+            nx2ExitReleaseLockLast();
+#else
+        release_exit_lock();
+#endif
+    }
+    ExitLock(const ExitLock &) = delete;
+    ExitLock &operator=(const ExitLock &) = delete;
+};
+
 // Per-game boot + event loop. Mirrors main_android.cpp's SDL_main body without
 // the JNI/IME plumbing.
 SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
@@ -7234,6 +7262,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             result.exit_code = -1;
             return result;
         }
+
+        const ExitLock exit_lock;
 
         if (auto request = emuenv->take_app_launch_request())
             pending_launch_request = std::move(request);
@@ -8467,6 +8497,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 }
 
 } // namespace
+
+// std::abort() comes by here with the lock still held
+extern "C" void userAppExit() {
+    release_exit_lock();
+}
 
 int main(int argc, char *argv[]) {
 #ifdef __SWITCH2__

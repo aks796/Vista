@@ -172,9 +172,11 @@ __attribute__((constructor(101))) static void switch32_note_constructors(void) {
 }
 
 static void switch32_stop_watch(void);
+void userAppExit(void);
 
 void __appExit(void) {
     switch32_stop_watch();
+    userAppExit();
     if (__nx_win_exit)
         __nx_win_exit();
     fsdevUnmountAll();
