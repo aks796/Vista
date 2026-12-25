@@ -39,9 +39,6 @@ DKContext::DKContext(DKState &state, MemState &mem)
     viewport = DkViewport{ 0.0f, 0.0f, 960.0f * state.res_multiplier, 544.0f * state.res_multiplier, 0.0f, 1.0f };
     viewport_flip_y = true;
     scissor = DkScissor{ 0, 0, static_cast<uint32_t>(960 * state.res_multiplier), static_cast<uint32_t>(544 * state.res_multiplier) };
-
-    if (!state.gpu_request_wait_thread.joinable())
-        state.gpu_request_wait_thread = std::thread(&DKState::wait_thread_function, &state, std::cref(mem));
 }
 
 DKContext::~DKContext() {

@@ -571,10 +571,6 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             LOG_ERROR("Failed to initialize active user.");
             return false;
         }
-        // How long each game was played (ux0/user/time.xml). A game's start and
-        // end rewrite the whole file from this list: without it read first, each
-        // start left only that game, with only its last session.
-        app::load_app_times(*emuenv);
         compat::load_from_disk(emuenv->compat, std::filesystem::path(emuenv->cache_path.string()));
         return true;
     } catch (const std::exception &error) {

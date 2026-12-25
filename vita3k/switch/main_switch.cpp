@@ -1765,7 +1765,7 @@ private:
     // the card, and fetched again when GitHub has a newer one (asked at most
     // every 12 hours; nothing happens offline).
     static constexpr const char *COMPAT_VERSION_URL = "https://api.github.com/repos/Vita3K/compatibility/releases/latest";
-    static constexpr const char *COMPAT_DB_URL = "https://github.com/Vita3K/compatibility/releases/download/compat_db/app_compat_db.xml.zip";
+    static constexpr const char *COMPAT_DB_URL = "https://github.com/Vita3K/compatibility/releases/download/compat_db/app_compat_db.xml.7z";
 
     // Vista's own list, from games tested on the Switch: a public file anyone
     // can read, edited on GitHub, over Vita3K's. Fetched once a start; the
@@ -1914,12 +1914,12 @@ private:
         const auto info = compat::parse_ver_resp(m_compat, std::string(body.begin(), body.end()));
         if (!info || !info->needs_update)
             return false;
-        std::vector<uint8_t> zip;
-        if (m_stop || !switch_download::https_get(COMPAT_DB_URL, zip, {}, message, 32u << 20)) {
+        std::vector<uint8_t> archive;
+        if (m_stop || !switch_download::https_get(COMPAT_DB_URL, archive, {}, message, 32u << 20)) {
             LOG_WARN("Compatibility list: download failed ({})", message);
             return false;
         }
-        const bool ok = compat::install_db(m_compat, cache, zip, info->latest_ver);
+        const bool ok = compat::install_db(m_compat, cache, archive, info->latest_ver);
         LOG_INFO("Compatibility list: {} ({} games, {})", ok ? "updated" : "could not be installed", m_compat.app_compat_db.size(),
             info->latest_ver);
         return ok;
@@ -7392,9 +7392,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         switch_start_preemption_watchdog(*emuenv);
 
         // Guest process time must not advance while the session is stopped:
-        // sceKernelGetProcessTime is a raw wall-clock delta from start_tick, so
+        // sceKernelGetProcessTime is a raw wall-clock delta from process_start, so
         // a 30 second HOME visit would hand the guest a 30 second frame delta.
-        uint64_t last_loop_tick = switch_guest_tick(*emuenv);
+        uint64_t last_loop_tick = switch_guest_clock();
         bool session_was_paused = false;
 
         while (running) {
@@ -7443,12 +7443,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 
             // Donate the paused time back before the session goes on. The guest
             // still ran in a part of the iterations that paused and resumed it.
-            const uint64_t loop_tick = switch_guest_tick(*emuenv);
+            const uint64_t loop_tick = switch_guest_clock();
             const uint64_t loop_gap = loop_tick > last_loop_tick ? loop_tick - last_loop_tick : 0;
             last_loop_tick = loop_tick;
             const bool pause_donated = session_was_paused && session_controller->is_paused();
             if (pause_donated)
-                switch_advance_guest_start_tick(*emuenv, loop_gap);
+                switch_advance_guest_process_start(*emuenv, loop_gap);
 
             const int focus = lifecycle.focus_state.exchange(-1, std::memory_order_acq_rel);
             if (focus >= 0) {
@@ -7465,7 +7465,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             constexpr uint64_t freeze_ticks = 100'000;
             const bool session_paused = session_controller->is_paused();
             if (!pause_donated && (session_was_paused || session_paused) && loop_gap > freeze_ticks)
-                switch_advance_guest_start_tick(*emuenv, loop_gap);
+                switch_advance_guest_process_start(*emuenv, loop_gap);
             session_was_paused = session_paused;
             if (lifecycle.operation_mode_changed.exchange(false, std::memory_order_acq_rel)) {
 #ifdef __SWITCH2__

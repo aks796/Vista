@@ -260,9 +260,12 @@ native_import_\name\()_end:
     bx      lr
     native_import_end sceGxmTextureGetData
 
+    // Vita3K checks the alignments below 16, which depend on the format
     native_import sceGxmTextureSetData
     cmp     r0, #0
     beq     1f
+    tst     r1, #15
+    bne     1f
     ldr     r3, [r0, #8]
     and     r3, r3, #3
     bic     r2, r1, #3
@@ -485,6 +488,7 @@ native_import_\name\()_end:
 
     native_import sceGxmTextureSetPalette
     cmp     r0, #0
+    cmpne   r1, #0
     beq     1f
     tst     r1, #0x3F
     bne     1f
@@ -781,8 +785,8 @@ native_import_\name\()_end:
     .equ CONTEXT_FRONT_DEPTH_BIAS, 440
     .equ CONTEXT_BACK_DEPTH_BIAS, 448
     .equ CONTEXT_TEXTURES, 456
-    .equ CONTEXT_VERTEX_TEXTURES_DIRTY, 1104
-    .equ CONTEXT_FRAGMENT_TEXTURES_DIRTY, 1108
+    .equ CONTEXT_VERTEX_TEXTURES_DIRTY, 1112
+    .equ CONTEXT_FRAGMENT_TEXTURES_DIRTY, 1116
     .equ STENCIL_FUNC, 0
     .equ STENCIL_FAIL, 4
     .equ STENCIL_DEPTH_FAIL, 8

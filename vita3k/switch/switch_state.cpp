@@ -26,7 +26,7 @@
 #include <renderer/functions.h>
 #include <util/horizon_big_heap.h>
 #include <util/switch_thread.h>
-#include <rtc/rtc.h>
+#include <util/time.h>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -50,12 +50,12 @@ extern char __code_start[];
 extern char __rodata_start[];
 }
 
-uint64_t switch_guest_tick(EmuEnvState &emuenv) {
-    return rtc_get_ticks(emuenv.kernel.base_tick.tick);
+uint64_t switch_guest_clock() {
+    return util::steady_time_us();
 }
 
-void switch_advance_guest_start_tick(EmuEnvState &emuenv, uint64_t delta) {
-    emuenv.kernel.start_tick += delta;
+void switch_advance_guest_process_start(EmuEnvState &emuenv, uint64_t delta) {
+    emuenv.kernel.process_start += delta;
 }
 
 SwitchSessionState &switch_session_state() {
@@ -327,6 +327,7 @@ void hang_report(EmuEnvState &emuenv, uint32_t seconds) {
     const auto status_name = [](ThreadStatus status) {
         switch (status) {
         case ThreadStatus::running: return "run";
+        case ThreadStatus::ready: return "ready";
         case ThreadStatus::waiting: return "wait";
         case ThreadStatus::dormant: return "dormant";
         case ThreadStatus::deleted: return "deleted";

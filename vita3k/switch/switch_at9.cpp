@@ -191,7 +191,7 @@ private:
         int left = static_cast<int>(size);
         for (int frame = 0; frame < m_info.framesInSuperframe; frame++) {
             int used = 0;
-            if (Atrac9DecodeBounded(m_handle, in, left, m_pcm.data() + static_cast<size_t>(frame) * m_info.frameSamples * channels, &used) != 0
+            if (Atrac9Decode(m_handle, in, left, m_pcm.data() + static_cast<size_t>(frame) * m_info.frameSamples * channels, &used) != 0
                 || used <= 0 || used > left)
                 return false;
             in += used;
