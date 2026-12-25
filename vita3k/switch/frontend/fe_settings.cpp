@@ -102,6 +102,10 @@ std::vector<SettingsPage> settings_template(bool game) {
     surface_sync_covers.shown_with_value = "false";
     Setting frame_gen_menu = option("subpage-frame-generation", "Frame Generation", {});
     frame_gen_menu.subpage = "Frame Generation";
+    // The Vulkan renderer picks how it presents by itself
+    Setting v_sync = option("v-sync", "VSync", ON_OFF);
+    v_sync.shown_with = "backend-renderer";
+    v_sync.hidden_with_value = "Vulkan";
 
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
@@ -120,7 +124,7 @@ std::vector<SettingsPage> settings_template(bool game) {
         fsr_sharpness,
         frame_gen_menu,
         option("stretch_the_display_area", "Stretch to screen", ON_OFF),
-        option("v-sync", "VSync", ON_OFF),
+        v_sync,
         option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
         option("vblank-rate", "Vblank rate", { { "60 Hz", "60" }, { "120 Hz", "120" } }),
         option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),

@@ -2956,6 +2956,8 @@ std::vector<int> Frontend::shown_settings() const {
             return true;
         if (!self(self, static_cast<size_t>(with - settings.begin()), depth + 1))
             return false;
+        if (!cur.hidden_with_value.empty())
+            return !has_value(*with, cur.hidden_with_value);
         return cur.shown_with_value.empty() ? switch_on(*with) : has_value(*with, cur.shown_with_value);
     };
     for (size_t i = 0; i < settings.size(); i++) {
