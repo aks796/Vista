@@ -380,6 +380,16 @@ vk::Result present(VKState &state, const vk::PresentInfoKHR &present_info) {
         return present_normally(state, present_info);
     }
 
+    if (!new_frame) {
+        if (plan.resetHistory) {
+            if (s_state.runtime)
+                lsfg_nx_reset_history(s_state.runtime);
+        } else {
+            s_state.generated_last = generated_last;
+        }
+        return present_normally(state, present_info);
+    }
+
     if ((plan.highRatePassthrough && !plan.updateHistory) || !plan.updateHistory) {
         s_state.high_rate_passthrough.store(plan.highRatePassthrough, std::memory_order_release);
         s_state.status = plan.highRatePassthrough ? "Frame generation On (native rate)"

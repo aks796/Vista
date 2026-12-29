@@ -300,6 +300,7 @@ bool ScreenRenderer::load_shaders() {
     cache.load_builtin(fragment_shaders[2], "screen_fxaa.frag", screen_fxaa_source, DkStage_Fragment);
     cache.load_builtin(fragment_shaders[3], "screen_reduce.frag", screen_reduce_source, DkStage_Fragment);
     load_fsr_shaders();
+    mako_post.load_shaders();
     return true;
 }
 

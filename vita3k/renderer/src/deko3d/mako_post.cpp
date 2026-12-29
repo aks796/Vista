@@ -552,6 +552,11 @@ bool upload_rgba8_texture(DKState &state, Image &image, uint32_t width, uint32_t
 
 } // namespace
 
+void MakoPostProcessor::load_shaders() {
+    ensure_scale_shader();
+    ensure_smaa_shaders();
+}
+
 bool MakoPostProcessor::ensure_scale_shader() {
     if (scale_shader_attempted)
         return scale_shader_ok;
