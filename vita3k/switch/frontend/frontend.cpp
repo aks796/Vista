@@ -6097,7 +6097,7 @@ void Frontend::draw_setup() {
     // where something that goes at `usual` starts, clear of them
     const auto below_words = [&](float usual) { return std::max(usual, y - 2.f); };
     if (st.step == SETUP_WELCOME) {
-        m_fonts.draw("Developed by aks796", panel.cx() + shift, panel.y + 356.f, 20.f, WHITE.with_alpha(0.9f * in), Align::center, true);
+        m_fonts.draw("Developed by aks796 and naga", panel.cx() + shift, panel.y + 356.f, 20.f, WHITE.with_alpha(0.9f * in), Align::center, true);
         m_fonts.draw("built on Vita3K and NaGaa95\u2019s Vita3K-nx", panel.cx() + shift, panel.y + 386.f, 16.f, { 1, 1, 1, 0.5f * in },
             Align::center);
         m_fonts.draw("inspired by xerpi\u2019s vita2hos", panel.cx() + shift, panel.y + 410.f, 16.f, { 1, 1, 1, 0.5f * in }, Align::center);

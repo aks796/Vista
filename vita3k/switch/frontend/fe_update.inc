@@ -238,7 +238,7 @@ void Frontend::draw_update_page() {
             line = m_update_job.step == "Installing" ? "Installing…" : m_update_job.step == "Restarting" ? "Restarting…" : "Preparing…";
         ink = WHITE;
     } else if (u.newer) {
-        line = "aks796";
+        line = "aks796, naga";
         if (u.size)
             line += "  ·  " + size_text(u.size);
         if (!u.published.empty())
