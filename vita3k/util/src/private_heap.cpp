@@ -62,6 +62,26 @@ void *small_allocation(size_t size, size_t align, Allocate &&allocate) {
     return memory ? memory : BigHeap::Allocate(size, align, nullptr);
 }
 
+void *allocate_aligned(size_t align, size_t size, void *caller) {
+    constexpr size_t kGpuPage = 64 * 1024;
+    if (align >= kGpuPage && size >= kGpuPage && (size & (kGpuPage - 1)) == 0) {
+        if (void *const memory = BigHeap::AllocateGpuAligned(size, align))
+            return memory;
+        if (void *const memory = __real_memalign(align, size))
+            return memory;
+        if (BigHeap::MakeRoomForSmall()) {
+            if (void *const memory = __real_memalign(align, size))
+                return memory;
+        }
+        return BigHeap::AllocateGpuAligned(size, align);
+    }
+    if (size >= BigHeap::MinSize) {
+        if (void *const memory = BigHeap::Allocate(size, align, caller))
+            return memory;
+    }
+    return small_allocation(size, align, [align, size] { return __real_memalign(align, size); });
+}
+
 void free_memory(void *memory) {
     if (BigHeap::Owns(memory)) [[unlikely]]
         BigHeap::Free(memory);
@@ -391,29 +411,11 @@ __attribute__((used)) void *__wrap_calloc(size_t count, size_t size) {
 
 #ifdef VITA3K_SWITCH32
 __attribute__((used)) void *__wrap_memalign(size_t align, size_t size) {
-    constexpr size_t kGpuPage = 64 * 1024;
-    if (align >= kGpuPage && size >= kGpuPage && (size & (kGpuPage - 1)) == 0) {
-        if (void *const memory = BigHeap::AllocateGpuAligned(size, align))
-            return memory;
-    }
-    if (size >= BigHeap::MinSize) {
-        if (void *const memory = BigHeap::Allocate(size, align, __builtin_return_address(0)))
-            return memory;
-    }
-    return small_allocation(size, align, [align, size] { return __real_memalign(align, size); });
+    return allocate_aligned(align, size, __builtin_return_address(0));
 }
 
 __attribute__((used)) void *__wrap_aligned_alloc(size_t align, size_t size) {
-    constexpr size_t kGpuPage = 64 * 1024;
-    if (align >= kGpuPage && size >= kGpuPage && (size & (kGpuPage - 1)) == 0) {
-        if (void *const memory = BigHeap::AllocateGpuAligned(size, align))
-            return memory;
-    }
-    if (size >= BigHeap::MinSize) {
-        if (void *const memory = BigHeap::Allocate(size, align, __builtin_return_address(0)))
-            return memory;
-    }
-    return small_allocation(size, align, [align, size] { return __real_memalign(align, size); });
+    return allocate_aligned(align, size, __builtin_return_address(0));
 }
 #endif
 
