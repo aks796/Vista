@@ -401,7 +401,7 @@ private:
     uint64_t realFrameIndex{1};
     uint32_t maxGeneratedFrames{1};
     bool historyValid = false;
-    unsigned historyWarmup = 0;
+    unsigned historyWarmup = 2;
     size_t slotCursor{};
 };
 
