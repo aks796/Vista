@@ -102,7 +102,7 @@ int next_pow2_min2(int v) {
 }
 
 // A PVRTC1 image of w x h to RGBA8888 rows (top first). bpp2: the 2 bpp format.
-bool pvrtc_decode(const uint8_t *data, int image_size, int w, int h, bool bpp2, uint8_t *out) {
+bool pvrtc_decode(const uint8_t *data, int image_size, int w, int h, bool bpp2, std::vector<uint8_t> &out) {
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || image_size < 0)
         return false;
     const int bw = bpp2 ? 8 : 4, bh = 4;
@@ -111,6 +111,7 @@ bool pvrtc_decode(const uint8_t *data, int image_size, int w, int h, bool bpp2, 
     const int ny = next_pow2_min2((h + bh - 1) / bh);
     if (static_cast<size_t>(image_size) < 8 * static_cast<size_t>(nx) * static_cast<size_t>(ny))
         return false;
+    out.resize(static_cast<size_t>(w) * h * 4);
     const int W = nx * bw, H = ny * bh;
     std::vector<Col> ca(static_cast<size_t>(nx) * ny), cb(static_cast<size_t>(nx) * ny);
     std::vector<uint8_t> mode(static_cast<size_t>(nx) * ny);
@@ -195,7 +196,7 @@ bool pvrtc_decode(const uint8_t *data, int image_size, int w, int h, bool bpp2, 
                 k = 4;
                 punch = true;
             }
-            uint8_t *o = out + 4 * (static_cast<size_t>(y) * w + x);
+            uint8_t *o = out.data() + 4 * (static_cast<size_t>(y) * w + x);
             o[0] = static_cast<uint8_t>((ar * (8 - k) + br * k) / 8);
             o[1] = static_cast<uint8_t>((ag * (8 - k) + bg * k) / 8);
             o[2] = static_cast<uint8_t>((ab * (8 - k) + bb * k) / 8);
@@ -231,8 +232,7 @@ bool decode(unsigned format, int w, int h, int image_size, const void *data, Pla
         return false;
     const bool bpp2 = format == PVRTC_RGB_2BPP || format == PVRTC_RGBA_2BPP;
     const bool opaque = format == PVRTC_RGB_4BPP || format == PVRTC_RGB_2BPP;
-    out.pixels.resize(static_cast<size_t>(w) * h * 4);
-    if (!pvrtc_decode(static_cast<const uint8_t *>(data), image_size, w, h, bpp2, out.pixels.data()))
+    if (!pvrtc_decode(static_cast<const uint8_t *>(data), image_size, w, h, bpp2, out.pixels))
         return false;
     if (opaque) { // RGB565, packed in place
         uint16_t *p16 = reinterpret_cast<uint16_t *>(out.pixels.data());
