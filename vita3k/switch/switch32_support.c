@@ -46,13 +46,14 @@ static const u32 switch32_mod0_ext[6] = {
 extern volatile u32 __dcr_self_handle;
 
 static void switch32_share_own_handle_once(void) {
-    if (!__dcr_self_handle)
+    const u32 handle = __dcr_self_handle;
+    if (!handle)
         return;
+    __dcr_self_handle = 0;
     if (envGetOwnProcessHandle() != INVALID_HANDLE) {
-        svcCloseHandle(__dcr_self_handle);
-        __dcr_self_handle = 0;
+        svcCloseHandle(handle);
     } else {
-        envSetOwnProcessHandle(__dcr_self_handle);
+        envSetOwnProcessHandle(handle);
     }
 }
 
