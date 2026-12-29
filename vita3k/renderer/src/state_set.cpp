@@ -63,14 +63,16 @@ COMMAND_SET_STATE(region_clip) {
     const uint32_t raw_yMax = helper.pop<uint32_t>();
 
     // borders are inclusive; treat inverted bounds or UINT32_MAX (e.g. width == 0 underflow) as empty
+    // Clamp to INT32_MAX - 1 so backend `max - min + 1` stays within signed 32-bit int.
+    constexpr uint64_t MAX_CLIP_COORD = static_cast<uint64_t>(INT32_MAX - 1);
     if (raw_xMax < raw_xMin || raw_xMax == UINT32_MAX) {
         render_context->record.region_clip_min.x = 0;
         render_context->record.region_clip_max.x = -1;
     } else {
         const uint64_t xMin = static_cast<uint64_t>(raw_xMin) * factor;
         const uint64_t xMax_excl = (static_cast<uint64_t>(raw_xMax) + 1) * factor;
-        render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, static_cast<uint64_t>(SCE_GXM_TILE_SIZEX)));
-        render_context->record.region_clip_max.x = static_cast<SceInt>(std::min<uint64_t>(align(xMax_excl, static_cast<uint64_t>(SCE_GXM_TILE_SIZEX)) - 1, INT32_MAX));
+        render_context->record.region_clip_min.x = static_cast<SceInt>(std::min<uint64_t>(align_down(xMin, static_cast<uint64_t>(SCE_GXM_TILE_SIZEX)), MAX_CLIP_COORD));
+        render_context->record.region_clip_max.x = static_cast<SceInt>(std::min<uint64_t>(align(xMax_excl, static_cast<uint64_t>(SCE_GXM_TILE_SIZEX)) - 1, MAX_CLIP_COORD));
     }
     if (raw_yMax < raw_yMin || raw_yMax == UINT32_MAX) {
         render_context->record.region_clip_min.y = 0;
@@ -78,8 +80,8 @@ COMMAND_SET_STATE(region_clip) {
     } else {
         const uint64_t yMin = static_cast<uint64_t>(raw_yMin) * factor;
         const uint64_t yMax_excl = (static_cast<uint64_t>(raw_yMax) + 1) * factor;
-        render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, static_cast<uint64_t>(SCE_GXM_TILE_SIZEY)));
-        render_context->record.region_clip_max.y = static_cast<SceInt>(std::min<uint64_t>(align(yMax_excl, static_cast<uint64_t>(SCE_GXM_TILE_SIZEY)) - 1, INT32_MAX));
+        render_context->record.region_clip_min.y = static_cast<SceInt>(std::min<uint64_t>(align_down(yMin, static_cast<uint64_t>(SCE_GXM_TILE_SIZEY)), MAX_CLIP_COORD));
+        render_context->record.region_clip_max.y = static_cast<SceInt>(std::min<uint64_t>(align(yMax_excl, static_cast<uint64_t>(SCE_GXM_TILE_SIZEY)) - 1, MAX_CLIP_COORD));
     }
 
     switch (renderer.current_backend) {
