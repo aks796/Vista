@@ -20,6 +20,10 @@ public:
     explicit MakoPostProcessor(DKState &state)
         : state(state) {}
 
+    // Pre-loads/compiles the MAKO compute shaders on the startup thread (4 MiB stack)
+    // so uam never runs on the 128 KiB render thread stack.
+    void load_shaders();
+
     // Runs optional MAKO SMAA 1x (in-place at source texture resolution) followed by optional
     // MAKO Spatial Scaler (at out_width x out_height). Updates `slot` and `viewport` whenever a
     // pass runs. Returns true iff the MAKO Spatial Scaler produced the final output image (in
