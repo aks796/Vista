@@ -5118,8 +5118,7 @@ static void free_callbacked(EmuEnvState &emuenv, SceUID thread_id, SceGxmShaderP
 }
 
 static void clear_program_references(EmuEnvState &emuenv, Address program_addr, bool is_fragment) {
-    const std::lock_guard<std::mutex> lock(emuenv.gxm.objects_mutex);
-    for (const auto &[ctx, _] : emuenv.gxm.immediate_contexts) {
+    const auto clear_context = [&](SceGxmContext *ctx) {
         if (is_fragment) {
             if (ctx->state.fragment_program.address() == program_addr)
                 ctx->state.fragment_program.reset();
@@ -5134,7 +5133,12 @@ static void clear_program_references(EmuEnvState &emuenv, Address program_addr, 
                 last = 0;
         }
 #endif
-    }
+    };
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.objects_mutex);
+    for (const auto &[ctx, _] : emuenv.gxm.immediate_contexts)
+        clear_context(ctx);
+    for (const auto &[ctx, _] : emuenv.gxm.deferred_contexts)
+        clear_context(ctx);
 }
 
 EXPORT(int, sceGxmShaderPatcherAddRefFragmentProgram, SceGxmShaderPatcher *shaderPatcher, SceGxmFragmentProgram *fragmentProgram) {
