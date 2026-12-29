@@ -391,6 +391,15 @@ bool set_guest_code_executable(const MemState &, Address addr, uint32_t size) {
 // Memory, as the startup relocator patches the program's own code), written
 // there and unmapped; then the caches are made coherent.
 static bool identity_write_executable_page(uint64_t page, const uint8_t *data, uint64_t offset, uint64_t length) {
+    // If the source overlaps this physical page, copy through a stack buffer first:
+    // alias + offset and data have distinct virtual addresses for the same RAM, so
+    // copying directly into alias can overwrite unread source bytes.
+    uint8_t bounce[0x1000];
+    const uint64_t src = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data));
+    if (src < page + 0x1000 && src + length > page) {
+        std::memcpy(bounce, data, static_cast<size_t>(length));
+        data = bounce;
+    }
     const Handle self = envAcquireOwnProcessHandle();
     virtmemLock();
     void *const alias = virtmemFindCodeMemory(0x1000, 0x1000);
